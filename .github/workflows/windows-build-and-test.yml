@@ -216,6 +216,51 @@ jobs:
           
           runTests
 
+      - name: Measure mounted folder discovery
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          QT_FORCE_STDERR_LOGGING: '1'
+        run: |
+          $bin = Join-Path $env:GITHUB_WORKSPACE "$env:CRAFT_TARGET\build\nextcloud-client\work\build\bin"
+          $reports = Join-Path $env:RUNNER_TEMP 'privatecloud-test-diagnostics'
+          $log = Join-Path $reports 'discovery-performance.txt'
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $process = Start-Process -FilePath "$bin\RemoteDiscoveryTest.exe" -WorkingDirectory $bin -WindowStyle Hidden -PassThru `
+            -ArgumentList ('testMountedTreeRequestBudget -o "' + $log + ',txt"')
+          $peak = 0L
+          while (!$process.WaitForExit(40)) {
+              if ($timer.Elapsed.TotalSeconds -gt 90) {
+                  $process.Kill($true)
+                  throw 'Discovery benchmark timed out.'
+              }
+              $process.Refresh()
+              try { $peak = [Math]::Max($peak, $process.PeakWorkingSet64) }
+              catch { if (!$process.HasExited) { throw } }
+          }
+          $timer.Stop()
+          if ($process.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
+              throw "Discovery benchmark failed with exit code $($process.ExitCode)."
+          }
+          $passed = @(Select-String -LiteralPath $log -Pattern '^PASS\s*:.*::testMountedTreeRequestBudget\(').Count
+          if ($passed -lt 4) { throw "Only $passed discovery cases passed." }
+          $result = [ordered]@{
+              revision = $env:GITHUB_SHA
+              cases = $passed
+              cpuMs = [Math]::Round($process.TotalProcessorTime.TotalMilliseconds)
+              elapsedMs = $timer.ElapsedMilliseconds
+              sampledPeakWorkingSetMiB = if ($peak) { [Math]::Round($peak / 1MB, 1) } else { $null }
+          }
+          $result | ConvertTo-Json | Set-Content -LiteralPath "$reports\discovery-performance.json" -Encoding utf8
+          $result | Format-List
+          $memory = if ($peak) { "$($result.sampledPeakWorkingSetMiB) MiB" } else { 'unavailable' }
+          @(
+              '### Mounted folder discovery'
+              "Passed $passed cases. An unrelated change used 2 listings, a deep edit used 4 and a quiet pass used at most 1. No extra storage probes."
+              "Test process including fixtures and simulated server used $($result.cpuMs) ms CPU, $($result.elapsedMs) ms elapsed and $memory sampled peak working set."
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
       - name: Preserve tested installer inputs
         if: ${{ inputs.create_installer }}
         shell: pwsh

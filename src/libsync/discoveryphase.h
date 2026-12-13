@@ -293,6 +293,15 @@ class DiscoveryPhase : public QObject
 
     void markPermanentDeletionRequests();
 
+    // Keep only changed, cached directories for this pass. Never retain a second tree.
+    QSet<QString> _pendingStorageChecks;
+    QSet<QString> _blockedStoragePaths;
+    int _storageChecksInFlight = 0;
+    int _storageChecksStarted = 0;
+    int _directoryListings = 0;
+    bool _storageCheckFailed = false;
+    void startStorageChecks();
+
 public:
     // input
     QString _localDir; // absolute path to the local directory. ends with '/'
@@ -309,6 +318,7 @@ public:
     std::function<bool(const QString &)> _shouldDiscoverLocaly;
 
     void startJob(ProcessDirectoryJob *);
+    bool excludeBlockedStorage(const SyncFileItemVector &items) const;
 
     void setSelectiveSyncBlackList(const QStringList &list);
     void setSelectiveSyncWhiteList(const QStringList &list);

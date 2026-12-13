@@ -788,15 +788,26 @@ QList<QByteArray> PropfindJob::properties() const
 
 void checkRemoteStorageAllowed(const AccountPtr &account, const QString &path, QObject *context, const std::function<void(bool)> &callback)
 {
+    checkRemoteStorage(account, path, context, [callback](RemoteStorageCheck result) {
+        callback(result == RemoteStorageCheck::Allowed);
+    });
+}
+
+void checkRemoteStorage(const AccountPtr &account, const QString &path, QObject *context, const std::function<void(RemoteStorageCheck)> &callback)
+{
     auto *job = new PropfindJob(account, path, context);
     job->setProperties({QByteArrayLiteral("http://nextcloud.org/ns:mount-type")});
     job->setIgnoreUnavailableProperties(true);
     QObject::connect(job, &PropfindJob::result, context, [callback](const QVariantMap &values) {
-        callback(values.contains(QStringLiteral("mount-type"))
-                 && !RemotePermissions::isExternalStorageType(values.value(QStringLiteral("mount-type")).toString()));
+        const auto type = values.constFind(QStringLiteral("mount-type"));
+        if (type == values.cend()) {
+            callback(RemoteStorageCheck::Unavailable);
+            return;
+        }
+        callback(RemotePermissions::isExternalStorageType(type.value().toString()) ? RemoteStorageCheck::External : RemoteStorageCheck::Allowed);
     });
     QObject::connect(job, &PropfindJob::finishedWithError, context, [callback] {
-        callback(false);
+        callback(RemoteStorageCheck::Unavailable);
     });
     job->start();
 }

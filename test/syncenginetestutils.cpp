@@ -418,7 +418,7 @@ FakePropfindReply::FakePropfindReply(FileInfo &remoteRootFileInfo,
     }
     const QString prefix = request.url().path().left(request.url().path().size() - fileName.size());
 
-    // Don't care about the request and just return a full propfind
+    // Return the requested resource and, only for a listing, its immediate children.
     const QString davUri{QStringLiteral("DAV:")};
     const QString ocUri{QStringLiteral("http://owncloud.org/ns")};
     const QString ncUri{QStringLiteral("http://nextcloud.org/ns")};
@@ -508,8 +508,10 @@ FakePropfindReply::FakePropfindReply(FileInfo &remoteRootFileInfo,
     };
 
     writeFileResponse(*fileInfo);
-    Q_FOREACH (const FileInfo &childFileInfo, fileInfo->children) {
-        writeFileResponse(childFileInfo);
+    if (request.rawHeader("Depth") != "0") {
+        Q_FOREACH (const FileInfo &childFileInfo, fileInfo->children) {
+            writeFileResponse(childFileInfo);
+        }
     }
     xml.writeEndElement(); // multistatus
     xml.writeEndDocument();

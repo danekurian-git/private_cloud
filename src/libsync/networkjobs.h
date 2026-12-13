@@ -220,6 +220,13 @@ private:
     QList<QByteArray> _properties;
 };
 
+enum class RemoteStorageCheck {
+    Allowed,
+    External,
+    Unavailable,
+};
+void checkRemoteStorage(const AccountPtr &account, const QString &path, QObject *context, const std::function<void(RemoteStorageCheck)> &callback);
+
 /** Query current storage classification before downloading an existing placeholder.
  * A failed query or missing classification does not permit the transfer. */
 OWNCLOUDSYNC_EXPORT void checkRemoteStorageAllowed(const AccountPtr &account, const QString &path, QObject *context, const std::function<void(bool)> &callback);

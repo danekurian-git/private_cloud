@@ -93,16 +93,8 @@ void ProcessDirectoryJob::start()
 {
     qCInfo(lcDisco) << "STARTING" << _currentFolder._server << _queryServer << _currentFolder._local << _queryLocal;
 
-    _discoveryData->_noCaseConflictRecordsInDb = _discoveryData->_statedb->caseClashConflictRecordPaths().isEmpty();
-
-    // Mount classification can change without an etag change. Refresh mounted roots,
-    // including records created before the mount-type property was stored.
-    if (_queryServer == ParentNotChanged && _dirItem
-        && (_dirItem->_remotePerm.hasPermission(RemotePermissions::IsMounted) || _dirItem->_remotePerm.hasPermission(RemotePermissions::IsMountedSub))) {
-        _queryServer = NormalQuery;
-    }
-
     if (_queryServer == NormalQuery) {
+        ++_discoveryData->_directoryListings;
         _serverJob = startAsyncServerQuery();
     } else {
         _serverQueryDone = true;
@@ -1632,7 +1624,8 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(const SyncFileItemPtr &ite
         item->_instruction = CSYNC_INSTRUCTION_CONFLICT;
     }
 
-    auto conflictRecord = _discoveryData->_statedb->caseConflictRecordByBasePath(item->_file);
+    const auto conflictRecord =
+        _discoveryData->_noCaseConflictRecordsInDb ? ConflictRecord{} : _discoveryData->_statedb->caseConflictRecordByBasePath(item->_file);
     if (conflictRecord.isValid() && QString::fromUtf8(conflictRecord.path).contains(QStringLiteral("(case clash from"))) {
         qCInfo(lcDisco) << "should ignore" << item->_file << "has already a case clash conflict record" << conflictRecord.path;
 
@@ -2060,9 +2053,10 @@ void ProcessDirectoryJob::processFileFinalize(const SyncFileItemPtr &item,
 #endif
     }
 
-    if (path._original != path._target
+    const bool inheritedRename = path._original != path._target
         && (item->_instruction == CSYNC_INSTRUCTION_UPDATE_VFS_METADATA || item->_instruction == CSYNC_INSTRUCTION_UPDATE_METADATA
-            || item->_instruction == CSYNC_INSTRUCTION_NONE)) {
+            || item->_instruction == CSYNC_INSTRUCTION_NONE);
+    if (inheritedRename) {
         ASSERT(_dirItem && _dirItem->_instruction == CSYNC_INSTRUCTION_RENAME);
         // This is because otherwise subitems are not updated!  (ideally renaming a directory could
         // update the database for all items!  See PropagateDirectory::slotSubJobsFinished)
@@ -2103,6 +2097,48 @@ void ProcessDirectoryJob::processFileFinalize(const SyncFileItemPtr &item,
         }
     } else {
         recurse = false;
+    }
+
+    // Storage can change without an etag change. Check actual work under cached
+    // mounts, not every descendant visited by a local scan. A listing already
+    // gives us fresh permissions for the directory and its children.
+    const bool transfer = item->_instruction == CSYNC_INSTRUCTION_NEW || item->_instruction == CSYNC_INSTRUCTION_SYNC
+        || item->_instruction == CSYNC_INSTRUCTION_REMOVE || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE
+        || item->_instruction == CSYNC_INSTRUCTION_CONFLICT || item->_instruction == CSYNC_INSTRUCTION_CASE_CLASH_CONFLICT
+        || (item->_instruction == CSYNC_INSTRUCTION_RENAME && !inheritedRename);
+    // Renaming a parent also moves nested mount roots. On older servers M
+    // can mean either a mount root or a descendant, so check conservatively.
+    if (inheritedRename && item->_direction == SyncFileItem::Up && item->isDirectory() && item->_remotePerm.hasPermission(RemotePermissions::IsMounted)) {
+        _discoveryData->_pendingStorageChecks.insert(path._server);
+    }
+    if (transfer) {
+        const auto mounted = [](const RemotePermissions &permissions) {
+            return permissions.hasPermission(RemotePermissions::IsMounted) || permissions.hasPermission(RemotePermissions::IsMountedSub);
+        };
+        auto &checks = _discoveryData->_pendingStorageChecks;
+        if (_queryServer == ParentNotChanged && _dirItem && mounted(_dirItem->_remotePerm)) {
+            checks.insert(_currentFolder._server);
+        }
+        // A MOVE can be discovered at its destination before the source is visited.
+        const bool localMove = item->_instruction == CSYNC_INSTRUCTION_RENAME && item->_direction == SyncFileItem::Up;
+        if (localMove) {
+            const auto slash = path._server.lastIndexOf(QLatin1Char('/'));
+            if (slash > 0) {
+                const auto source = path._server.left(slash);
+                if (source != _currentFolder._server && !checks.contains(source)) {
+                    SyncJournalFileRecord record;
+                    const auto original = path._original.left(path._original.lastIndexOf(QLatin1Char('/')));
+                    if (!_discoveryData->_statedb->getFileRecord(original, &record) || !record.isValid() || mounted(record._remotePerm)) {
+                        checks.insert(source);
+                    }
+                }
+            }
+        }
+        if ((localMove || _queryServer == ParentNotChanged) && mounted(item->_remotePerm)
+            && (item->isDirectory() || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE)
+            && (localMove || removed || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE)) {
+            checks.insert(path._server);
+        }
     }
 
     if (item->_type == ItemTypeVirtualDirectory) {

@@ -281,11 +281,95 @@ void DiscoveryPhase::startJob(ProcessDirectoryJob *job)
             startJob(nextJob);
         } else {
             markPermanentDeletionRequests();
-            Q_EMIT finished();
+            startStorageChecks();
         }
     });
     _currentRootJob = job;
     job->start();
+}
+
+void DiscoveryPhase::startStorageChecks()
+{
+    // The job queue has drained. Share the normal request budget and wait for
+    // every decision before propagation, including delayed deletes and moves.
+    const auto limit = qMax(1, _syncOptions._parallelNetworkJobs);
+    while (!_storageCheckFailed && _storageChecksInFlight < limit && !_pendingStorageChecks.isEmpty()) {
+        const auto it = _pendingStorageChecks.begin();
+        const auto path = *it;
+        _pendingStorageChecks.erase(it);
+        ++_storageChecksInFlight;
+        ++_storageChecksStarted;
+        checkRemoteStorage(_account, _remoteFolder + path, this, [this, path](RemoteStorageCheck result) {
+            --_storageChecksInFlight;
+            if (result == RemoteStorageCheck::External) {
+                _blockedStoragePaths.insert(path);
+                _statedb->schedulePathForRemoteDiscovery(path);
+            } else if (result == RemoteStorageCheck::Unavailable) {
+                _storageCheckFailed = true;
+            }
+            startStorageChecks();
+        });
+    }
+    if (_storageChecksInFlight != 0) {
+        return;
+    }
+    qCInfo(lcDiscovery) << "Directory listings:" << _directoryListings << "cached storage checks:" << _storageChecksStarted
+                        << "external:" << _blockedStoragePaths.size() << "verification failed:" << _storageCheckFailed;
+    if (_storageCheckFailed) {
+        Q_EMIT fatalError(tr("Could not verify the storage type of a changed folder. Please try syncing again."), ErrorCategory::NetworkError);
+        return;
+    }
+    Q_EMIT finished();
+}
+
+bool DiscoveryPhase::excludeBlockedStorage(const SyncFileItemVector &items) const
+{
+    if (_blockedStoragePaths.isEmpty()) {
+        return false;
+    }
+    // Examine ancestors only on a denial. A move or removal of a containing
+    // directory must not sidestep the block, even for a nested mount.
+    QSet<QString> ancestors;
+    for (auto path : _blockedStoragePaths) {
+        for (auto slash = path.lastIndexOf(QLatin1Char('/')); slash > 0; slash = path.lastIndexOf(QLatin1Char('/'))) {
+            path.truncate(slash);
+            ancestors.insert(path);
+        }
+    }
+    auto blocked = _blockedStoragePaths;
+    const auto insideBlocked = [&blocked](QString path) {
+        while (!path.isEmpty()) {
+            if (blocked.contains(path)) {
+                return true;
+            }
+            const auto slash = path.lastIndexOf(QLatin1Char('/'));
+            if (slash < 0) {
+                break;
+            }
+            path.truncate(slash);
+        }
+        return false;
+    };
+    // Items are ordered by destination with parents before their children.
+    for (const auto &item : items) {
+        const bool replacesTree = item->_instruction == CSYNC_INSTRUCTION_RENAME || item->_instruction == CSYNC_INSTRUCTION_REMOVE
+            || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE;
+        const auto affected = [&](const QString &path) {
+            return insideBlocked(path) || (replacesTree && ancestors.contains(path));
+        };
+        if (!affected(item->_file) && !affected(item->_originalFile) && !affected(item->_renameTarget)) {
+            continue;
+        }
+        if (item->isDirectory() || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE) {
+            blocked.insert(item->destination());
+            blocked.insert(item->_file);
+        }
+        item->_instruction = CSYNC_INSTRUCTION_IGNORE;
+        item->_direction = SyncFileItem::None;
+        item->_status = SyncFileItem::FileIgnored;
+        item->_errorString = tr("Synchronization of external server storage is disabled.");
+    }
+    return true;
 }
 
 void DiscoveryPhase::setSelectiveSyncBlackList(const QStringList &list)

@@ -20,6 +20,37 @@ class TestSelectiveSync : public QObject
 {
     Q_OBJECT
 
+    static void setMountType(FakeFolder &folder, const QString &path, const QByteArray &type, bool root)
+    {
+        auto *entry = folder.remoteModifier().find(path);
+        entry->permissions = RemotePermissions::fromServerString(QStringLiteral("GWDNVCKRM"));
+        entry->extraDavProperties = QByteArrayLiteral("<nc:mount-type>") + type + QByteArrayLiteral("</nc:mount-type>");
+        if (folder.account()->serverHasMountRootProperty()) {
+            entry->extraDavProperties += root ? "<nc:is-mount-root>true</nc:is-mount-root>" : "<nc:is-mount-root>false</nc:is-mount-root>";
+        }
+    }
+
+    static void setNestedMountType(FakeFolder &folder, const QByteArray &type)
+    {
+        setMountType(folder, "team/project/mounted", type, true);
+        setMountType(folder, "team/project/mounted/work", type, false);
+        setMountType(folder, "team/project/mounted/work/file", type, false);
+    }
+
+    static void createNestedMount(FakeFolder &folder, bool hasMountRoot)
+    {
+        folder.setServerVersion(hasMountRoot ? QStringLiteral("31.0.0") : QStringLiteral("27.0.0"));
+        auto &remote = folder.remoteModifier();
+        remote.mkdir("team");
+        remote.mkdir("team/project");
+        remote.mkdir("team/project/mounted");
+        remote.mkdir("team/project/mounted/work");
+        remote.insert("team/project/mounted/work/file", 20);
+        setMountType(folder, "team", "group", true);
+        setMountType(folder, "team/project", "group", false);
+        setNestedMountType(folder, "shared");
+    }
+
 private Q_SLOTS:
     void initTestCase()
     {
@@ -204,6 +235,122 @@ private Q_SLOTS:
         QVERIFY(folder.syncOnce());
         QCOMPARE(folder.currentLocalState(), localBefore);
         QCOMPARE(folder.currentRemoteState(), remoteBefore);
+    }
+
+    void testCachedNestedMountRejectsLocalChanges_data()
+    {
+        QTest::addColumn<bool>("hasMountRoot");
+        QTest::addColumn<QString>("localChange");
+        QTest::newRow("modern-create") << true << QStringLiteral("create");
+        QTest::newRow("modern-rename") << true << QStringLiteral("rename");
+        QTest::newRow("modern-delete") << true << QStringLiteral("delete");
+        QTest::newRow("modern-move-out") << true << QStringLiteral("move-out");
+        QTest::newRow("modern-move-in") << true << QStringLiteral("move-in");
+        QTest::newRow("legacy-create") << false << QStringLiteral("create");
+        QTest::newRow("legacy-rename") << false << QStringLiteral("rename");
+        QTest::newRow("legacy-delete") << false << QStringLiteral("delete");
+        QTest::newRow("legacy-move-out") << false << QStringLiteral("move-out");
+        QTest::newRow("legacy-move-in") << false << QStringLiteral("move-in");
+    }
+
+    void testCachedNestedMountRejectsLocalChanges()
+    {
+        QFETCH(bool, hasMountRoot);
+        QFETCH(QString, localChange);
+        FakeFolder folder{FileInfo{}};
+        createNestedMount(folder, hasMountRoot);
+        folder.remoteModifier().insert("other", 9);
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+
+        // Only the nested mount changes storage. The outer team folder and all etags stay unchanged.
+        setNestedMountType(folder, "external");
+        auto &local = folder.localModifier();
+        if (localChange == QStringLiteral("create")) {
+            local.insert("team/project/mounted/work/new", 12);
+        } else if (localChange == QStringLiteral("rename")) {
+            local.rename("team/project/mounted/work/file", "team/project/mounted/work/renamed");
+        } else if (localChange == QStringLiteral("move-out")) {
+            local.rename("team/project/mounted/work/file", "moved");
+        } else if (localChange == QStringLiteral("move-in")) {
+            local.rename("other", "team/project/mounted/work/moved");
+        } else {
+            local.remove("team/project/mounted/work/file");
+        }
+        const auto localBefore = folder.currentLocalState();
+        const auto remoteBefore = folder.currentRemoteState();
+        QStringList transfers;
+        folder.setServerOverride([&transfers](QNetworkAccessManager::Operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toString() != QStringLiteral("PROPFIND")) {
+                transfers.append(request.url().path());
+            }
+            return nullptr;
+        });
+        QVERIFY(folder.syncOnce());
+        QVERIFY2(transfers.isEmpty(), qPrintable(transfers.join(QLatin1Char('\n'))));
+        QCOMPARE(folder.currentLocalState(), localBefore);
+        QCOMPARE(folder.currentRemoteState(), remoteBefore);
+    }
+
+    void testCachedMountValidatesChangedDirectory_data()
+    {
+        QTest::addColumn<bool>("hasMountRoot");
+        QTest::addColumn<bool>("failLookup");
+        QTest::newRow("modern-allowed") << true << false;
+        QTest::newRow("modern-unavailable") << true << true;
+        QTest::newRow("legacy-allowed") << false << false;
+        QTest::newRow("legacy-unavailable") << false << true;
+    }
+
+    void testCachedMountValidatesChangedDirectory()
+    {
+        QFETCH(bool, hasMountRoot);
+        QFETCH(bool, failLookup);
+        FakeFolder folder{FileInfo{}};
+        createNestedMount(folder, hasMountRoot);
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+
+        const auto work = QStringLiteral("team/project/mounted/work");
+        auto &local = folder.localModifier();
+        local.insert(work + QStringLiteral("/first"), 12);
+        local.insert(work + QStringLiteral("/second"), 13);
+        if (failLookup) {
+            local.remove(work + QStringLiteral("/file"));
+        }
+        const auto localBefore = folder.currentLocalState();
+        const auto remoteBefore = folder.currentRemoteState();
+        QStringList lookups;
+        QStringList transfers;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const auto path = getFilePathFromUrl(request.url());
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toString() != QStringLiteral("PROPFIND")) {
+                transfers.append(path);
+            } else if (!path.isEmpty()) {
+                lookups.append(path);
+                if (failLookup && path == work) {
+                    return new FakeErrorReply(op, request, folder.networkAccessManager(), 503);
+                }
+            }
+            return nullptr;
+        });
+        const auto success = folder.syncOnce();
+        QCOMPARE(folder.currentLocalState(), localBefore);
+        if (failLookup) {
+            QVERIFY(!success);
+            QVERIFY(lookups.contains(work));
+            QVERIFY2(transfers.isEmpty(), qPrintable(transfers.join(QLatin1Char('\n'))));
+            QCOMPARE(folder.currentRemoteState(), remoteBefore);
+            failLookup = false;
+            lookups.clear();
+            QVERIFY(folder.syncOnce());
+            QVERIFY(lookups.contains(work));
+            QCOMPARE(folder.currentRemoteState(), localBefore);
+        } else {
+            QVERIFY(success);
+            QCOMPARE(lookups, QStringList{work});
+            QCOMPARE(folder.currentRemoteState(), localBefore);
+        }
     }
 
     void testExternalSyncRootStopsWithoutChanges()

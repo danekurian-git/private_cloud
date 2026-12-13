@@ -73,6 +73,87 @@ private Q_SLOTS:
         QStandardPaths::setTestModeEnabled(true);
     }
 
+    void testMountedTreeRequestBudget_data()
+    {
+        QTest::addColumn<QString>("serverVersion");
+        QTest::addColumn<QString>("mountType");
+        QTest::addColumn<int>("siblingCount");
+        QTest::newRow("group-small") << QStringLiteral("35.0.0") << QStringLiteral("group") << 1;
+        QTest::newRow("group-wide") << QStringLiteral("35.0.0") << QStringLiteral("group") << 32;
+        QTest::newRow("shared-wide") << QStringLiteral("35.0.0") << QStringLiteral("shared") << 32;
+        QTest::newRow("legacy-no-mount-root") << QStringLiteral("27.0.0") << QStringLiteral("group") << 32;
+    }
+
+    void testMountedTreeRequestBudget()
+    {
+        QFETCH(QString, serverVersion);
+        QFETCH(QString, mountType);
+        QFETCH(int, siblingCount);
+
+        FakeFolder folder{FileInfo{}};
+        folder.setServerVersion(serverVersion);
+        auto &remote = folder.remoteModifier();
+        // On the wire even descendants carry M. Only newer servers identify the actual mount root.
+        const auto markMounted = [&](FileInfo *entry, bool root) {
+            entry->isShared = mountType == QStringLiteral("shared");
+            entry->permissions = RemotePermissions::fromServerString(entry->isShared ? QStringLiteral("GWDNVCKRMS") : QStringLiteral("GWDNVCKRM"));
+            entry->extraDavProperties = QStringLiteral("<nc:mount-type>%1</nc:mount-type>").arg(mountType).toUtf8();
+            if (folder.account()->serverHasMountRootProperty()) {
+                entry->extraDavProperties += root ? "<nc:is-mount-root>true</nc:is-mount-root>" : "<nc:is-mount-root>false</nc:is-mount-root>";
+            }
+        };
+        markMounted(remote.createDir(QStringLiteral("Team")), true);
+        markMounted(remote.createDir(QStringLiteral("Team/Active")), false);
+        markMounted(remote.createDir(QStringLiteral("Team/Active/Deep")), false);
+        const auto file = QStringLiteral("Team/Active/Deep/report.txt");
+        markMounted(remote.create(file, 64, 'A'), false);
+        for (int i = 0; i < siblingCount; ++i) {
+            const auto path = QStringLiteral("Team/Archive%1").arg(i);
+            markMounted(remote.createDir(path), false);
+            markMounted(remote.createDir(path + QStringLiteral("/Old")), false);
+        }
+        remote.mkdir(QStringLiteral("Other"));
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+        SyncJournalFileRecord child;
+        QVERIFY(folder.syncJournal().getFileRecord(QStringLiteral("Team/Active"), &child));
+        QVERIFY(
+            child._remotePerm.hasPermission(folder.account()->serverHasMountRootProperty() ? RemotePermissions::IsMountedSub : RemotePermissions::IsMounted));
+
+        QStringList listings;
+        QStringList probes;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toString() == QStringLiteral("PROPFIND")) {
+                auto &paths = request.rawHeader("Depth") == "1" ? listings : probes;
+                paths.append(getFilePathFromUrl(request.url()));
+            }
+            return nullptr;
+        });
+
+        // A remote notification with no local edits must not walk the mounted tree.
+        remote.insert(QStringLiteral("Other/new.txt"));
+        folder.syncEngine().setLocalDiscoveryOptions(LocalDiscoveryStyle::DatabaseAndFilesystem, {});
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(listings, QStringList({QString{}, QStringLiteral("Other")}));
+        QCOMPARE(probes, QStringList{});
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+
+        // Only the ancestors of the changed file should be listed, regardless of sibling count.
+        listings.clear();
+        remote.setContents(file, 'B');
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(listings, QStringList({QString{}, QStringLiteral("Team"), QStringLiteral("Team/Active"), QStringLiteral("Team/Active/Deep")}));
+        QCOMPARE(probes, QStringList{});
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+
+        // A full local scan with no edits must not replace recursive listings with per-folder probes.
+        listings.clear();
+        QVERIFY(folder.syncOnce());
+        QVERIFY(listings.isEmpty() || listings == QStringList{QString{}});
+        QCOMPARE(probes, QStringList{});
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+    }
+
     void testRemoteDiscoveryError_data()
     {
         qRegisterMetaType<ErrorCategory>();

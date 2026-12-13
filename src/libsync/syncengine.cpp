@@ -642,7 +642,8 @@ void SyncEngine::startSync()
         return;
     }
 
-    processCaseClashConflictsBeforeDiscovery();
+    const auto caseClashPaths = _journal->caseClashConflictRecordPaths();
+    processCaseClashConflictsBeforeDiscovery(caseClashPaths);
 
     _stopWatch.start();
     _progressInfo->_status = ProgressInfo::Starting;
@@ -656,6 +657,8 @@ void SyncEngine::startSync()
     _remnantReadOnlyFolders.clear();
 
     _discoveryPhase = std::make_unique<DiscoveryPhase>();
+    // Conflict records are created during propagation, after this discovery pass.
+    _discoveryPhase->_noCaseConflictRecordsInDb = caseClashPaths.isEmpty();
     _discoveryPhase->_fileSystemReliablePermissions = _filesystemPermissionsReliable;
     _discoveryPhase->_leadingAndTrailingSpacesFilesAllowed = _leadingAndTrailingSpacesFilesAllowed;
     _discoveryPhase->_account = _account;
@@ -850,6 +853,12 @@ void SyncEngine::slotDiscoveryFinished()
     _progressInfo->_status = ProgressInfo::Reconcile;
     Q_EMIT transmissionProgress(*_progressInfo);
 
+    if (_discoveryPhase->excludeBlockedStorage(_syncItems)) {
+        _hasRemoveFile = std::any_of(_syncItems.cbegin(), _syncItems.cend(), [](const auto &item) {
+            return item->_instruction == CSYNC_INSTRUCTION_REMOVE && !item->_isSelectiveSync;
+        });
+    }
+
     if (shouldRestartSync()) {
         // Fail the sync once and try again next time.
         qCInfo(lcEngine) << "Restarting sync as discovery results might be incomplete.";
@@ -988,10 +997,9 @@ void SyncEngine::finalize(bool success)
     _leadingAndTrailingSpacesFilesAllowed.clear();
 }
 
-void SyncEngine::processCaseClashConflictsBeforeDiscovery()
+void SyncEngine::processCaseClashConflictsBeforeDiscovery(const QByteArrayList &caseClashConflictPaths)
 {
     QSet<QByteArray> pathsToAppend;
-    const auto caseClashConflictPaths = _journal->caseClashConflictRecordPaths();
     for (const auto &caseClashConflictPath : caseClashConflictPaths) {
         auto caseClashPathSplit = caseClashConflictPath.split('/');
         if (caseClashPathSplit.size() > 1) {
