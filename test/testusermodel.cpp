@@ -8,11 +8,13 @@
 #include "activitylistmodeltestutils.h"
 #include "configfile.h"
 #include "foldermantestutils.h"
+#include "libsync/privateclouddrive.h"
 #include "syncenginetestutils.h"
 #include "systray.h"
 #include "tray/usermodel.h"
 
 #include <QApplication>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -56,6 +58,37 @@ private Q_SLOTS:
     {
         AccountManager::instance()->removeAccountState(_accountState);
         _accountState = nullptr;
+    }
+
+    void privateCloudCapturesChangedNotificationsOnce()
+    {
+        if (!PrivateCloudDrive::isEnabled()) {
+            QSKIP("Requires the privateCloud Windows client.");
+        }
+        auto *user = UserModel::instance()->findUserForAccount(_accountState);
+        QVERIFY(user);
+        QSignalSpy received(_accountState, &AccountState::privateCloudNotification);
+        Activity first;
+        first._id = 51;
+        first._subject = u"First"_s;
+        first._message = u"Body one"_s;
+        first._type = Activity::NotificationType;
+        Activity second = first;
+        second._id = 52;
+        second._message = u"Body two"_s;
+        Activity hidden = first;
+        hidden._id = 53;
+        hidden._shouldNotify = false;
+        user->slotBuildNotificationDisplay({hidden, second, first});
+        QCOMPARE(received.count(), 2);
+        QCOMPARE(received.at(0).at(1).toString(), first._message);
+        QCOMPARE(received.at(1).at(1).toString(), second._message);
+        user->slotBuildNotificationDisplay({hidden, second, first});
+        QCOMPARE(received.count(), 2);
+        second._message = u"Body two revised"_s;
+        user->slotBuildNotificationDisplay({second, first});
+        QCOMPARE(received.count(), 3);
+        QCOMPARE(received.at(2).at(1).toString(), second._message);
     }
 
     void ignoredFileItemDoesNotRaiseAccountAlert()

@@ -1132,7 +1132,7 @@ void Application::updatePrivateCloudStatus()
     _privateCloudWindow->setStatus(presentation.accountName,
                                    PrivateCloudDrive::driveRoot(),
                                    presentation.status,
-                                   presentation.detail,
+                                   PrivateCloudHistory::sanitized(presentation.detail),
                                    presentation.driveAvailable);
     _privateCloudWindow->setBusy(presentation.busy);
     if (_gui) {

@@ -257,6 +257,7 @@ private:
 
     QElapsedTimer _guiLogTimer;
     QSet<qint64> _notifiedNotifications;
+    QHash<qint64, size_t> _notificationContents;
     QSet<qint64> _activeNotifications;
 #ifdef BUILD_FILE_PROVIDER_MODULE
     /// Rate-limit per relativePath so repeated bundle drops don't spam the activity view.

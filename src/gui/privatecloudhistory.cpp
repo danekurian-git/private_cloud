@@ -24,7 +24,6 @@ namespace OCC
 {
 namespace
 {
-constexpr int maxEvents = 200;
 constexpr int maxTitle = 384;
 constexpr int maxDetails = 4096;
 constexpr int maxBytes = 4 * 1024 * 1024;

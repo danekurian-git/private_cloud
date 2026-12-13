@@ -11,6 +11,7 @@
 #include "accountmanager.h"
 #include "owncloudgui.h"
 #include "privateclouddrive.h"
+#include "privatecloudhistory.h"
 #include <pushnotifications.h>
 #include "userstatusselectormodel.h"
 #include "syncengine.h"
@@ -404,6 +405,7 @@ User::User(AccountStatePtr &account, const bool &isCurrent, QObject *parent)
     connect(_account.data(), &AccountState::stateChanged, this, [=, this]() {
         if (_account->isSignedOut()) {
             _notifiedNotifications.clear();
+            _notificationContents.clear();
             _account->setNotificationsEtagResponseHeader({});
         }
         if (isConnected()) {
@@ -496,7 +498,7 @@ void User::checkNotifiedNotifications()
 {
     // clear the gui log notification store after one hour has passed since the last received notification
     constexpr qint64 clearGuiLogInterval = 60 * 60 * 1000;
-    if (_guiLogTimer.elapsed() > clearGuiLogInterval) {
+    if (_guiLogTimer.isValid() && _guiLogTimer.elapsed() > clearGuiLogInterval) {
         _notifiedNotifications.clear();
     }
 }
@@ -594,8 +596,39 @@ void User::slotBuildNotificationDisplay(const ActivityList &list)
     ActivityList toNotifyList;
 
     _activityModel->removeOutdatedNotifications(list);
-    const bool privateCloud = PrivateCloudDrive::isEnabled();
-    if (privateCloud && (_account->isSignedOut() || !isDesktopNotificationsAllowed() || !ConfigFile().optionalServerNotifications())) {
+    if (PrivateCloudDrive::isEnabled()) {
+        const ConfigFile config;
+        if (_account->isSignedOut() || !isDesktopNotificationsAllowed() || !config.optionalServerNotifications()) {
+            return;
+        }
+        const bool chat = config.showChatNotifications();
+        // A response is a newest-first snapshot. Store only fingerprints for
+        // the visible history window, even if the server omits its ETag.
+        QHash<qint64, size_t> current;
+        for (const auto &activity : list) {
+            if (!activity._shouldNotify || (!chat && activity._objectType == QStringLiteral("chat")) || current.contains(activity._id)) {
+                continue;
+            }
+            const auto fingerprint = qHashMulti(0, activity._subject, activity._message);
+            const auto prior = _notificationContents.constFind(activity._id);
+            if (prior == _notificationContents.cend() || prior.value() != fingerprint) {
+                toNotifyList.append(activity);
+            }
+            current.insert(activity._id, fingerprint);
+            if (current.size() >= PrivateCloudHistory::maxEvents) {
+                break;
+            }
+        }
+        _notificationContents.swap(current);
+        if (toNotifyList.isEmpty()) {
+            return;
+        }
+        for (auto it = toNotifyList.crbegin(); it != toNotifyList.crend(); ++it) {
+            Q_EMIT _account->privateCloudNotification(it->_subject, it->_message, it->_id, it->_dateTime);
+        }
+        const auto title = toNotifyList.size() == 1 ? PrivateCloudHistory::sanitized(toNotifyList.constFirst()._subject).simplified().left(384)
+                                                    : tr("%n notification(s)", nullptr, toNotifyList.size());
+        Systray::instance()->QSystemTrayIcon::showMessage(title, tr("Open Notifications and errors in privateCloud to read the details."));
         return;
     }
     checkNotifiedNotifications();
@@ -610,28 +643,11 @@ void User::slotBuildNotificationDisplay(const ActivityList &list)
             qCInfo(lcActivity).nospace() << "Ignoring already notified activity with id=" << activity._id << " objectType=" << activity._objectType;
             return false;
         }
-        if (privateCloud && activity._objectType == QStringLiteral("chat") && !ConfigFile().showChatNotifications()) {
-            return false;
-        }
 
         return true;
     });
 
     if (toNotifyList.isEmpty()) {
-        return;
-    }
-
-    if (privateCloud) {
-        // The server sends newest first. Preserve each body before reducing a
-        // batch to a single Windows toast. Do not record the summary again.
-        for (auto it = toNotifyList.crbegin(); it != toNotifyList.crend(); ++it) {
-            _notifiedNotifications.insert(it->_id);
-            Q_EMIT _account->privateCloudNotification(it->_subject, it->_message, it->_id, it->_dateTime);
-        }
-        _guiLogTimer.start();
-        const auto &first = toNotifyList.constFirst();
-        const auto title = toNotifyList.size() == 1 ? first._subject : tr("%n notification(s)", nullptr, toNotifyList.size());
-        Systray::instance()->QSystemTrayIcon::showMessage(title, tr("Open Notifications and errors in privateCloud to read the details."));
         return;
     }
 

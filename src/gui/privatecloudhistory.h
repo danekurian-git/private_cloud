@@ -14,6 +14,7 @@ class PrivateCloudHistory final : public QObject
 public:
     explicit PrivateCloudHistory(QObject *parent = nullptr);
     ~PrivateCloudHistory() override;
+    static constexpr int maxEvents = 200;
 
     enum class Kind {
         Notification,
