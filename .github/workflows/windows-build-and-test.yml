@@ -221,6 +221,7 @@ jobs:
         timeout-minutes: 3
         env:
           QT_FORCE_STDERR_LOGGING: '1'
+          QT_LOGGING_RULES: '*.debug=false'
         run: |
           $bin = Join-Path $env:GITHUB_WORKSPACE "$env:CRAFT_TARGET\build\nextcloud-client\work\build\bin"
           $reports = Join-Path $env:RUNNER_TEMP 'privatecloud-test-diagnostics'
@@ -364,6 +365,51 @@ jobs:
             -Build '${{ runner.temp }}\privatecloud-tested-inputs' `
             -Dependencies '${{ github.workspace }}\${{ env.CRAFT_TARGET }}' `
             -Output '${{ runner.temp }}\privatecloud-package'
+      - name: Measure the packaged app while signed out
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          # A clean hosted runner has no user account, sync folder or installed broker.
+          # Start only the staged desktop executable with a new, disposable profile.
+          $runtime = Join-Path $env:RUNNER_TEMP 'privatecloud-package\runtime'
+          $profileDir = Join-Path $env:RUNNER_TEMP 'privatecloud-idle-profile'
+          New-Item -ItemType Directory -Path $profileDir -ErrorAction Stop | Out-Null
+          $app = Start-Process -FilePath "$runtime\privateCloud.exe" -WorkingDirectory $runtime -WindowStyle Hidden -PassThru `
+            -ArgumentList ('--confdir "' + $profileDir + '" --background')
+          try {
+              if ($app.WaitForExit(10000)) { throw "Desktop startup failed with exit code $($app.ExitCode)." }
+              $app.Refresh()
+              $initialCpu = $app.TotalProcessorTime
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $workingSet = @()
+              $privateBytes = @()
+              for ($i = 0; $i -lt 30; $i++) {
+                  if ($app.WaitForExit(1000)) { throw "Desktop exited during idle measurement with code $($app.ExitCode)." }
+                  $app.Refresh()
+                  $workingSet += $app.WorkingSet64
+                  $privateBytes += $app.PrivateMemorySize64
+              }
+              $cpu = ($app.TotalProcessorTime - $initialCpu).TotalMilliseconds
+              $timer.Stop()
+              $result = [ordered]@{
+                  cpuMs = [Math]::Round($cpu, 1)
+                  elapsedMs = $timer.ElapsedMilliseconds
+                  percentOfOneCore = [Math]::Round(100 * $cpu / $timer.Elapsed.TotalMilliseconds, 2)
+                  meanWorkingSetMiB = [Math]::Round(($workingSet | Measure-Object -Average).Average / 1MB, 1)
+                  meanPrivateMiB = [Math]::Round(($privateBytes | Measure-Object -Average).Average / 1MB, 1)
+                  peakWorkingSetMiB = [Math]::Round($app.PeakWorkingSet64 / 1MB, 1)
+              }
+              $result | Format-List
+              @(
+                  '### Packaged Windows app, signed out'
+                  "After 10 seconds of warmup, the desktop process used $($result.cpuMs) ms CPU over $($result.elapsedMs) ms ($($result.percentOfOneCore)% of one core)."
+                  "Average working set was $($result.meanWorkingSetMiB) MiB, average private memory was $($result.meanPrivateMiB) MiB and peak working set since launch was $($result.peakWorkingSetMiB) MiB."
+                  'This hosted runner has no sync account, cloud drive or installed connection service. These are baseline figures for the desktop process alone.'
+              ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } finally {
+              if (!$app.HasExited) { $app.Kill($true); $app.WaitForExit() }
+              $app.Dispose()
+          }
       - name: Publish verified unsigned installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

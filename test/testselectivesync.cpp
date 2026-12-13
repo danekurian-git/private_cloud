@@ -290,6 +290,47 @@ private Q_SLOTS:
         QVERIFY2(transfers.isEmpty(), qPrintable(transfers.join(QLatin1Char('\n'))));
         QCOMPARE(folder.currentLocalState(), localBefore);
         QCOMPARE(folder.currentRemoteState(), remoteBefore);
+        // The destination may disappear from discovery once it is excluded.
+        // Never turn a blocked MOVE into a DELETE on the following pass.
+        if (localChange.startsWith(QStringLiteral("move-"))) {
+            QVERIFY(folder.syncOnce());
+            QCOMPARE(folder.currentRemoteState(), remoteBefore);
+            if (localChange == QStringLiteral("move-in")) {
+                QVERIFY(folder.currentLocalState().find("other"));
+                QVERIFY(folder.currentLocalState().find("team/project/mounted/work/moved"));
+            } else {
+                QCOMPARE(folder.currentLocalState(), localBefore);
+            }
+        }
+    }
+
+    void testBlockedMountDoesNotStopUnrelatedWork()
+    {
+        FakeFolder folder{FileInfo{}};
+        createNestedMount(folder, true);
+        QVERIFY(folder.syncOnce());
+        setNestedMountType(folder, "external");
+        folder.localModifier().insert("team/project/mounted/work/blocked", 9);
+        folder.localModifier().insert("allowed", 10);
+        QVERIFY(folder.syncOnce());
+        QVERIFY(folder.currentRemoteState().find("allowed"));
+        QVERIFY(!folder.currentRemoteState().find("team/project/mounted/work/blocked"));
+        QVERIFY(folder.currentLocalState().find("team/project/mounted/work/blocked"));
+    }
+
+    void testDeleteParentOfCachedExternalMount()
+    {
+        FakeFolder folder{FileInfo{}};
+        createNestedMount(folder, true);
+        folder.remoteModifier().insert("keep", 12);
+        QVERIFY(folder.syncOnce());
+        setNestedMountType(folder, "external-session");
+        folder.localModifier().remove("team");
+        const auto remoteBefore = folder.currentRemoteState();
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(folder.currentRemoteState(), remoteBefore);
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(folder.currentRemoteState(), remoteBefore);
     }
 
     void testCachedMountValidatesChangedDirectory_data()
@@ -306,6 +347,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, hasMountRoot);
         QFETCH(bool, failLookup);
+        bool unavailable = failLookup;
         FakeFolder folder{FileInfo{}};
         createNestedMount(folder, hasMountRoot);
         QVERIFY(folder.syncOnce());
@@ -328,7 +370,7 @@ private Q_SLOTS:
                 transfers.append(path);
             } else if (!path.isEmpty()) {
                 lookups.append(path);
-                if (failLookup && path == work) {
+                if (unavailable && path == work) {
                     return new FakeErrorReply(op, request, folder.networkAccessManager(), 503);
                 }
             }
@@ -341,7 +383,7 @@ private Q_SLOTS:
             QVERIFY(lookups.contains(work));
             QVERIFY2(transfers.isEmpty(), qPrintable(transfers.join(QLatin1Char('\n'))));
             QCOMPARE(folder.currentRemoteState(), remoteBefore);
-            failLookup = false;
+            unavailable = false;
             lookups.clear();
             QVERIFY(folder.syncOnce());
             QVERIFY(lookups.contains(work));

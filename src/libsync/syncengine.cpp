@@ -843,21 +843,18 @@ void SyncEngine::slotDiscoveryFinished()
         Q_EMIT syncError(tr("Cannot open the sync journal"), ErrorCategory::GenericError);
         finalize(false);
         return;
-    } else {
-        // Commits a possibly existing (should not though) transaction and starts a new one for the propagate phase
-        _journal->commitIfNeededAndStartNewTransaction("Post discovery");
     }
+    if (!_discoveryPhase->excludeBlockedStorage(_syncItems, _remnantReadOnlyFolders)) {
+        Q_EMIT syncError(tr("Could not protect a file moved into external storage. Please try syncing again."), ErrorCategory::GenericError);
+        finalize(false);
+        return;
+    }
+    _journal->commitIfNeededAndStartNewTransaction("Post discovery");
 
     _progressInfo->_currentDiscoveredRemoteFolder.clear();
     _progressInfo->_currentDiscoveredLocalFolder.clear();
     _progressInfo->_status = ProgressInfo::Reconcile;
     Q_EMIT transmissionProgress(*_progressInfo);
-
-    if (_discoveryPhase->excludeBlockedStorage(_syncItems)) {
-        _hasRemoveFile = std::any_of(_syncItems.cbegin(), _syncItems.cend(), [](const auto &item) {
-            return item->_instruction == CSYNC_INSTRUCTION_REMOVE && !item->_isSelectiveSync;
-        });
-    }
 
     if (shouldRestartSync()) {
         // Fail the sync once and try again next time.
@@ -1178,7 +1175,9 @@ bool SyncEngine::shouldRestartSync() const
 bool SyncEngine::handleMassDeletion()
 {
     const auto displayDialog = ConfigFile().promptDeleteFiles() && !_syncOptions.isCmd();
-    const auto allFilesDeleted = !_hasNoneFiles && _hasRemoveFile;
+    const auto allFilesDeleted = !_hasNoneFiles && _hasRemoveFile && std::any_of(_syncItems.cbegin(), _syncItems.cend(), [](const auto &item) {
+        return item->_instruction == CSYNC_INSTRUCTION_REMOVE && !item->_isSelectiveSync;
+    });
 
     auto deletionCounter = 0;
     for (const auto &oneItem : std::as_const(_syncItems)) {

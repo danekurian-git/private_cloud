@@ -91,7 +91,7 @@ ProcessDirectoryJob::ProcessDirectoryJob(DiscoveryPhase *data,
 
 void ProcessDirectoryJob::start()
 {
-    qCInfo(lcDisco) << "STARTING" << _currentFolder._server << _queryServer << _currentFolder._local << _queryLocal;
+    qCDebug(lcDisco) << "STARTING" << _currentFolder._server << _queryServer << _currentFolder._local << _queryLocal;
 
     if (_queryServer == NormalQuery) {
         ++_discoveryData->_directoryListings;
@@ -128,6 +128,7 @@ void ProcessDirectoryJob::process()
     if (_rootPermissions.hasPermission(RemotePermissions::IsExternalStorage)) {
         _childIgnored = true;
         if (_dirItem) {
+            _discoveryData->_blockedStoragePaths.insert(_currentFolder._server);
             _dirItem->_instruction = CSYNC_INSTRUCTION_IGNORE;
             _dirItem->_direction = SyncFileItem::None;
             _dirItem->_status = SyncFileItem::FileIgnored;
@@ -261,6 +262,7 @@ void ProcessDirectoryJob::process()
 
         const auto remotePermissions = e.serverEntry.isValid() ? e.serverEntry.remotePerm : e.dbEntry._remotePerm;
         if (remotePermissions.hasPermission(RemotePermissions::IsExternalStorage)) {
+            _discoveryData->_blockedStoragePaths.insert(path._server);
             auto item = SyncFileItem::fromSyncJournalFileRecord(e.dbEntry);
             item->_file = path._target;
             item->_originalFile = path._original;
@@ -620,31 +622,39 @@ void ProcessDirectoryJob::checkAndUpdateSelectiveSyncListsForE2eeFolders(const Q
 
 void ProcessDirectoryJob::processFile(PathTuple path, const LocalInfo &localEntry, const RemoteInfo &serverEntry, const SyncJournalFileRecord &dbEntry)
 {
-    const auto hasServer = serverEntry.isValid() ? "true" : _queryServer == ParentNotChanged ? "db" : "false";
-    const auto hasLocal = localEntry.isValid() ? "true" : _queryLocal == ParentNotChanged ? "db" : "false";
-    const auto serverFileIsLocked = (serverEntry.isValid() ? (serverEntry.locked == SyncFileItem::LockStatus::LockedItem ? "locked" : "not locked") : "");
-    const auto localFileIsLocked = dbEntry._lockstate._locked ? "locked" : "not locked";
-    const auto serverFileLockType = serverEntry.isValid() ? QString::number(static_cast<int>(serverEntry.lockOwnerType)) : QString{};
-    const auto localFileLockType = dbEntry._lockstate._locked ? QString::number(static_cast<int>(dbEntry._lockstate._lockOwnerType)) : QString{};
-
-    QString processingLog;
-    QDebug deleteLogger{&processingLog};
-    deleteLogger.nospace() << "Processing " << path._original << " | (db/local/remote)"
-                           << " | valid: " << dbEntry.isValid() << "/" << hasLocal << "/" << hasServer << " | mtime: " << dbEntry._modtime << "/"
-                           << localEntry.modtime << "/" << serverEntry.modtime << " | size: " << dbEntry._fileSize << "/" << localEntry.size << "/"
-                           << serverEntry.size << " | etag: " << dbEntry._etag << "//" << serverEntry.etag << " | checksum: " << dbEntry._checksumHeader << "//"
-                           << serverEntry.checksumHeader << " | perm: " << dbEntry._remotePerm << "//" << serverEntry.remotePerm
-                           << " | fileid: " << dbEntry._fileId << "//" << serverEntry.fileId << " | inode: " << dbEntry._inode << "/" << localEntry.inode << "/"
-                           << " | type: " << dbEntry._type << "/" << localEntry.type << "/" << (serverEntry.isDirectory ? ItemTypeDirectory : ItemTypeFile)
-                           << " | e2ee: " << dbEntry.isE2eEncrypted() << "/" << serverEntry.isE2eEncrypted()
-                           << " | e2eeMangledName: " << dbEntry.e2eMangledName() << "/" << serverEntry.e2eMangledName << " | file lock: " << localFileIsLocked
-                           << "//" << serverFileIsLocked << " | file lock type: " << localFileLockType << "//" << serverFileLockType
-                           << " | live photo: " << dbEntry._isLivePhoto << "//" << serverEntry.isLivePhoto << " | metadata missing: /"
-                           << localEntry.isMetadataMissing << '/';
-
     if (_discoveryData->isRenamed(path._original)) {
         qCDebug(lcDisco) << "Ignoring renamed";
-        return; // Ignore this.
+        return;
+    }
+
+    // Keep detailed diagnostics for possible deletions and explicit debug
+    // sessions. Do not allocate or retain a formatted record for every item.
+    QString processingLog;
+    const bool missingLocal = !localEntry.isValid() && _queryLocal != ParentNotChanged;
+    const bool missingServer = !serverEntry.isValid() && _queryServer != ParentNotChanged;
+    if (lcDisco().isDebugEnabled() || (dbEntry.isValid() && (missingLocal || missingServer)) || (!dbEntry.isValid() && localEntry.isVirtualFile)
+        || (serverEntry.isValid() && !serverEntry.remotePerm.hasPermission(RemotePermissions::CanRead))) {
+        const auto hasServer = serverEntry.isValid() ? "true" : _queryServer == ParentNotChanged ? "db" : "false";
+        const auto hasLocal = localEntry.isValid() ? "true" : _queryLocal == ParentNotChanged ? "db" : "false";
+        const auto serverFileIsLocked = (serverEntry.isValid() ? (serverEntry.locked == SyncFileItem::LockStatus::LockedItem ? "locked" : "not locked") : "");
+        const auto localFileIsLocked = dbEntry._lockstate._locked ? "locked" : "not locked";
+        const auto serverFileLockType = serverEntry.isValid() ? QString::number(static_cast<int>(serverEntry.lockOwnerType)) : QString{};
+        const auto localFileLockType = dbEntry._lockstate._locked ? QString::number(static_cast<int>(dbEntry._lockstate._lockOwnerType)) : QString{};
+
+        QDebug deleteLogger{&processingLog};
+        deleteLogger.nospace() << "Processing " << path._original << " | (db/local/remote)"
+                               << " | valid: " << dbEntry.isValid() << "/" << hasLocal << "/" << hasServer << " | mtime: " << dbEntry._modtime << "/"
+                               << localEntry.modtime << "/" << serverEntry.modtime << " | size: " << dbEntry._fileSize << "/" << localEntry.size << "/"
+                               << serverEntry.size << " | etag: " << dbEntry._etag << "//" << serverEntry.etag << " | checksum: " << dbEntry._checksumHeader
+                               << "//" << serverEntry.checksumHeader << " | perm: " << dbEntry._remotePerm << "//" << serverEntry.remotePerm
+                               << " | fileid: " << dbEntry._fileId << "//" << serverEntry.fileId << " | inode: " << dbEntry._inode << "/" << localEntry.inode
+                               << "/"
+                               << " | type: " << dbEntry._type << "/" << localEntry.type << "/" << (serverEntry.isDirectory ? ItemTypeDirectory : ItemTypeFile)
+                               << " | e2ee: " << dbEntry.isE2eEncrypted() << "/" << serverEntry.isE2eEncrypted()
+                               << " | e2eeMangledName: " << dbEntry.e2eMangledName() << "/" << serverEntry.e2eMangledName
+                               << " | file lock: " << localFileIsLocked << "//" << serverFileIsLocked << " | file lock type: " << localFileLockType << "//"
+                               << serverFileLockType << " | live photo: " << dbEntry._isLivePhoto << "//" << serverEntry.isLivePhoto << " | metadata missing: /"
+                               << localEntry.isMetadataMissing << '/';
     }
 
     const auto item = SyncFileItem::fromSyncJournalFileRecord(dbEntry);
@@ -1219,7 +1229,7 @@ void ProcessDirectoryJob::processFileAnalyzeRemoteInfo(const SyncFileItemPtr &it
     processFileAnalyzeLocalInfo(item, path, localEntry, serverEntry, dbEntry, _queryServer);
 }
 
-int64_t ProcessDirectoryJob::folderBytesAvailable(const SyncFileItemPtr &item, const FolderQuota::ServerEntry serverEntry) const
+int64_t ProcessDirectoryJob::folderBytesAvailable(const SyncFileItemPtr &item, const FolderQuota::ServerEntry serverEntry)
 {
     const auto unlimitedFreeSpace = -3;
     const auto isTypeChange = item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE;
@@ -1248,15 +1258,12 @@ int64_t ProcessDirectoryJob::folderBytesAvailable(const SyncFileItemPtr &item, c
 
     qCDebug(lcDisco) << "_dirItem->_folderQuota.bytesAvailable:" << _dirItem->_folderQuota.bytesAvailable;
 
-    SyncJournalFileRecord dirItemDbRecord;
-    if (_discoveryData->_statedb->getFileRecord(_dirItem->_file, &dirItemDbRecord) && dirItemDbRecord.isValid()) {
-        const auto dirDbBytesAvailable = dirItemDbRecord._folderQuota.bytesAvailable;
-        qCDebug(lcDisco) << "Returning for item quota db value dirItemDbRecord._folderQuota.bytesAvailable" << dirDbBytesAvailable;
-        return dirDbBytesAvailable;
+    if (!_journalBytesAvailable) {
+        SyncJournalFileRecord record;
+        _journalBytesAvailable = _discoveryData->_statedb->getFileRecord(_dirItem->_file, &record) && record.isValid() ? record._folderQuota.bytesAvailable
+                                                                                                                       : _dirItem->_folderQuota.bytesAvailable;
     }
-
-    qCDebug(lcDisco) << "Returning _dirItem->_folderQuota.bytesAvailable for item quota.";
-    return _dirItem->_folderQuota.bytesAvailable;
+    return *_journalBytesAvailable;
 }
 
 void ProcessDirectoryJob::processFileAnalyzeLocalInfo(const SyncFileItemPtr &item,
@@ -2073,7 +2080,9 @@ void ProcessDirectoryJob::processFileFinalize(const SyncFileItemPtr &item,
     {
         const auto isImportantInstruction = item->_instruction != CSYNC_INSTRUCTION_NONE;
         if (isImportantInstruction) {
-            qCInfo(lcDisco).noquote() << item->_discoveryResult;
+            if (!item->_discoveryResult.isEmpty()) {
+                qCInfo(lcDisco).noquote() << item->_discoveryResult;
+            }
             qCInfo(lcDisco) << "discovered" << item->_file << item->_instruction << item->_direction << item->_type;
         } else {
             qCDebug(lcDisco).noquote() << item->_discoveryResult;
@@ -2116,6 +2125,15 @@ void ProcessDirectoryJob::processFileFinalize(const SyncFileItemPtr &item,
             return permissions.hasPermission(RemotePermissions::IsMounted) || permissions.hasPermission(RemotePermissions::IsMountedSub);
         };
         auto &checks = _discoveryData->_pendingStorageChecks;
+        if (item->_direction == SyncFileItem::Up && _queryLocal == NormalQuery
+            && ((removed && item->isDirectory()) || (item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE && !item->isDirectory()))) {
+            if (!_discoveryData->_statedb->listMountRootsBelow(path._original, [&](const QString &root) {
+                    checks.insert(_discoveryData->adjustRenamedPath(root, SyncFileItem::Down));
+                })) {
+                dbError();
+                return;
+            }
+        }
         if (_queryServer == ParentNotChanged && _dirItem && mounted(_dirItem->_remotePerm)) {
             checks.insert(_currentFolder._server);
         }

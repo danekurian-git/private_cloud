@@ -8,6 +8,7 @@
 
 #include <QObject>
 #include <cstdint>
+#include <optional>
 #include "csync_exclude.h"
 #include "discoveryphase.h"
 #include "syncfileitem.h"
@@ -300,8 +301,9 @@ private:
     bool _isInsideEncryptedTree = false; // this directory is encrypted or is within the tree of directories with root directory encrypted
 
     FolderQuota _folderQuota;
+    std::optional<int64_t> _journalBytesAvailable;
 
-    [[nodiscard]] int64_t folderBytesAvailable(const SyncFileItemPtr &item, const FolderQuota::ServerEntry serverEntry) const;
+    [[nodiscard]] int64_t folderBytesAvailable(const SyncFileItemPtr &item, const FolderQuota::ServerEntry serverEntry);
 
 Q_SIGNALS:
     void finished();

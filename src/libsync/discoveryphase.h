@@ -318,7 +318,7 @@ public:
     std::function<bool(const QString &)> _shouldDiscoverLocaly;
 
     void startJob(ProcessDirectoryJob *);
-    bool excludeBlockedStorage(const SyncFileItemVector &items) const;
+    [[nodiscard]] bool excludeBlockedStorage(const SyncFileItemVector &items, SyncFileItemVector &remnants);
 
     void setSelectiveSyncBlackList(const QStringList &list);
     void setSelectiveSyncWhiteList(const QStringList &list);

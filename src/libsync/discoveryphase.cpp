@@ -322,15 +322,15 @@ void DiscoveryPhase::startStorageChecks()
     Q_EMIT finished();
 }
 
-bool DiscoveryPhase::excludeBlockedStorage(const SyncFileItemVector &items) const
+bool DiscoveryPhase::excludeBlockedStorage(const SyncFileItemVector &items, SyncFileItemVector &remnants)
 {
     if (_blockedStoragePaths.isEmpty()) {
-        return false;
+        return true;
     }
     // Examine ancestors only on a denial. A move or removal of a containing
     // directory must not sidestep the block, even for a nested mount.
     QSet<QString> ancestors;
-    for (auto path : _blockedStoragePaths) {
+    for (auto path : std::as_const(_blockedStoragePaths)) {
         for (auto slash = path.lastIndexOf(QLatin1Char('/')); slash > 0; slash = path.lastIndexOf(QLatin1Char('/'))) {
             path.truncate(slash);
             ancestors.insert(path);
@@ -360,6 +360,18 @@ bool DiscoveryPhase::excludeBlockedStorage(const SyncFileItemVector &items) cons
         if (!affected(item->_file) && !affected(item->_originalFile) && !affected(item->_renameTarget)) {
             continue;
         }
+        if (item->_instruction == CSYNC_INSTRUCTION_RENAME && item->_direction == SyncFileItem::Up && insideBlocked(item->_renameTarget)
+            && !affected(item->_file) && !affected(item->_originalFile)) {
+            // After a move into excluded storage the destination is invisible on
+            // later passes. Use the same recovery as a forbidden read-only move:
+            // re-discover the missing local source as remote NEW, never DELETE.
+            // Only the source's journal record is reset. Keep both copies intact.
+            if (item->_originalFile.isEmpty() || !_statedb->deleteFileRecord(item->_originalFile, item->isDirectory())) {
+                return false;
+            }
+            _statedb->schedulePathForRemoteDiscovery(item->_originalFile);
+            _anotherSyncNeeded = true;
+        }
         if (item->isDirectory() || item->_instruction == CSYNC_INSTRUCTION_TYPE_CHANGE) {
             blocked.insert(item->destination());
             blocked.insert(item->_file);
@@ -369,6 +381,9 @@ bool DiscoveryPhase::excludeBlockedStorage(const SyncFileItemVector &items) cons
         item->_status = SyncFileItem::FileIgnored;
         item->_errorString = tr("Synchronization of external server storage is disabled.");
     }
+    remnants.removeIf([&](const auto &item) {
+        return insideBlocked(item->_file) || ancestors.contains(item->_file);
+    });
     return true;
 }
 

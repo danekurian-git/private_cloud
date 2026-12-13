@@ -1580,6 +1580,33 @@ bool SyncJournalDb::getFileRecordsByFileId(const QByteArray &fileId, const std::
     return true;
 }
 
+bool SyncJournalDb::listMountRootsBelow(const QString &path, const std::function<void(const QString &)> &callback)
+{
+    QMutexLocker locker(&_mutex);
+    if (path.isEmpty() || !checkConnect()) {
+        return false;
+    }
+    // A recursive delete can skip entire directories in discovery. Use the indexed
+    // path range, without materializing file records or listing the remote tree.
+    // Uppercase M identifies mount roots (all mounted directories on legacy servers).
+    SqlQuery query(
+        "SELECT path FROM metadata WHERE " IS_PREFIX_PATH_OF("?1", "path") " AND type IN (?2, ?3) AND (instr(remotePerm, 'M') OR instr(remotePerm, 'e'));",
+        _db);
+    query.bindValue(1, path);
+    query.bindValue(2, ItemTypeDirectory);
+    query.bindValue(3, ItemTypeVirtualDirectory);
+    if (!query.exec()) {
+        return false;
+    }
+    for (;;) {
+        const auto row = query.next();
+        if (!row.ok || !row.hasData) {
+            return row.ok;
+        }
+        callback(query.stringValue(0));
+    }
+}
+
 bool SyncJournalDb::getFilesBelowPath(const QByteArray &path, const std::function<void(const SyncJournalFileRecord &)> &rowCallback)
 {
     QMutexLocker locker(&_mutex);
