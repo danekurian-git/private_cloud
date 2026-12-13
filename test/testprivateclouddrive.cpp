@@ -202,7 +202,7 @@ private Q_SLOTS:
         equivalentUrl.setHost(equivalentUrl.host().toUpper());
         equivalentUrl.setPort(443);
         equivalentUrl.setPath(QStringLiteral("/"));
-        const auto identity = equivalentUrl.toString() + QStringLiteral("\ncanonical-user-01");
+        const QString identity = equivalentUrl.toString() + QStringLiteral("\ncanonical-user-01");
         const auto error = PrivateCloudDrive::Detail::configureBackingPath(identity, QStringLiteral("D:/Cloud/Chosen/"), backend, settings);
         QVERIFY2(error.isEmpty(), qPrintable(error));
         QVERIFY(backend.requiredExistingPath);

@@ -277,7 +277,7 @@ private Q_SLOTS:
         QFETCH(bool, redirectParent);
         QTemporaryDir directory;
         const auto parent = makeShare(directory, QStringLiteral("StateParent"));
-        const auto storage = parent + QStringLiteral("/Management");
+        const QString storage = parent + QStringLiteral("/Management");
         const auto state = PrivateCloudManagedState(storage, _server);
         QVERIFY(state.begin(_server, _user, {makeShare(directory)}).isEmpty());
         const auto link = redirectParent ? parent : storage;
