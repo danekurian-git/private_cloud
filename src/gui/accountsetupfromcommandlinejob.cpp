@@ -14,6 +14,7 @@
 #include "folder.h"
 #include "folderman.h"
 #include "networkjobs.h"
+#include "privateclouddrive.h"
 #include "theme.h"
 
 #include <chrono>
@@ -284,7 +285,9 @@ void AccountSetupFromCommandLineJob::setupLocalSyncFolder(AccountState *accountS
     }
 
     FileSystem::setFolderMinimumPermissions(_localDirPath);
-    Utility::setupFavLink(_localDirPath);
+    if (!PrivateCloudDrive::isEnabled()) {
+        Utility::setupFavLink(_localDirPath);
+    }
 
     FolderDefinition definition;
     definition.localPath = _localDirPath;

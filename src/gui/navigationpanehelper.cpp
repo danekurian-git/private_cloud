@@ -8,9 +8,15 @@
 #include "accountmanager.h"
 #include "configfile.h"
 #include "folderman.h"
+#include "privateclouddrive.h"
 
 #include <QDir>
 #include <QCoreApplication>
+#include <QStandardPaths>
+
+#ifdef Q_OS_WIN
+#include <shlobj.h>
+#endif
 
 namespace OCC {
 
@@ -19,20 +25,21 @@ Q_LOGGING_CATEGORY(lcNavPane, "nextcloud.gui.folder.navigationpane", QtInfoMsg)
 NavigationPaneHelper::NavigationPaneHelper(FolderMan *folderMan)
     : _folderMan(folderMan)
 {
-    ConfigFile cfg;
-    _showInExplorerNavigationPane = cfg.showInExplorerNavigationPane();
+    const bool show = !PrivateCloudDrive::isEnabled() && ConfigFile().showInExplorerNavigationPane();
 
     _updateCloudStorageRegistryTimer.setSingleShot(true);
     connect(&_updateCloudStorageRegistryTimer, &QTimer::timeout, this, &NavigationPaneHelper::updateCloudStorageRegistry);
 
     // Ensure that the folder integration stays persistent in Explorer,
     // the uninstaller removes the folder upon updating the client.
-    _showInExplorerNavigationPane = !_showInExplorerNavigationPane;
-    setShowInExplorerNavigationPane(!_showInExplorerNavigationPane);
+    _showInExplorerNavigationPane = !show;
+    setShowInExplorerNavigationPane(show);
 }
 
 void NavigationPaneHelper::setShowInExplorerNavigationPane(bool show)
 {
+    // The drive under This PC is the only Explorer entry for privateCloud.
+    show = show && !PrivateCloudDrive::isEnabled();
     if (_showInExplorerNavigationPane == show) {
         return;
     }
@@ -47,6 +54,15 @@ void NavigationPaneHelper::setShowInExplorerNavigationPane(bool show)
     scheduleUpdateCloudStorageRegistry();
 }
 
+bool NavigationPaneHelper::isPrivateCloudEntry(const QString &appName, const QString &icon, const QString &executable)
+{
+    // Old builds used the same ApplicationName as the stock client. Match the
+    // actual installed executable recorded by the previous sidebar registration.
+    const auto path = QDir::fromNativeSeparators(executable);
+    return (appName == QStringLiteral("NextcloudDev") || appName == QStringLiteral("Nextcloud") || appName == QStringLiteral("privateCloud"))
+        && path.endsWith(QStringLiteral("/privateCloud.exe"), Qt::CaseInsensitive) && QDir::fromNativeSeparators(icon).compare(path, Qt::CaseInsensitive) == 0;
+}
+
 void NavigationPaneHelper::scheduleUpdateCloudStorageRegistry()
 {
     // Schedule the update to happen a bit later to avoid doing the update multiple times in a row.
@@ -57,6 +73,9 @@ void NavigationPaneHelper::scheduleUpdateCloudStorageRegistry()
 
 void NavigationPaneHelper::updateCloudStorageRegistry()
 {
+    if (QStandardPaths::isTestModeEnabled()) {
+        return;
+    }
     // Start by looking at every registered namespace extension for the sidebar, and look for an "ApplicationName" value
     // that matches ours when we saved.
     QVector<QUuid> entriesToRemove;
@@ -68,12 +87,24 @@ void NavigationPaneHelper::updateCloudStorageRegistry()
             [&entriesToRemove, &currentAppName](HKEY key, const QString &subKey) {
                 const auto appName = Utility::registryGetKeyValue(key, subKey, QStringLiteral("ApplicationName"));
                 qCDebug(lcNavPane) << "Searching for user with subKey:" << subKey << "for appName:" << appName.toString();
-                if (appName.toString() == currentAppName || appName.toString() == unbrandedApplicationName) {
-                    QUuid clsid{ subKey };
-                    Q_ASSERT(!clsid.isNull());
-                    entriesToRemove.append(clsid);
-                    qCDebug(lcNavPane) << "Going to remove:" << subKey;
+                const QUuid clsid{subKey};
+                if (clsid.isNull() || clsid.toString().compare(subKey, Qt::CaseInsensitive) != 0) {
+                    return;
                 }
+                if (PrivateCloudDrive::isEnabled()) {
+                    if (appName.isNull()) {
+                        return;
+                    }
+                    const QString iconKey = QStringLiteral("Software\\Classes\\CLSID\\%1\\DefaultIcon").arg(subKey);
+                    const auto icon = Utility::registryGetKeyValue(HKEY_CURRENT_USER, iconKey, QString()).toString();
+                    if (!isPrivateCloudEntry(appName.toString(), icon, QCoreApplication::applicationFilePath())) {
+                        return;
+                    }
+                } else if (appName.toString() != currentAppName && appName.toString() != unbrandedApplicationName) {
+                    return;
+                }
+                entriesToRemove.append(clsid);
+                qCDebug(lcNavPane) << "Going to remove:" << subKey;
             });
     }
 #endif
@@ -161,11 +192,26 @@ void NavigationPaneHelper::updateCloudStorageRegistry()
         qCInfo(lcNavPane) << "Explorer Cloud storage provider: now unused, removing own CLSID" << clsidStr;
 #ifdef Q_OS_WIN
         Utility::registryDeleteKeyTree(HKEY_CURRENT_USER, clsidPath);
-        Utility::registryDeleteKeyTree(HKEY_CURRENT_USER, clsidPathWow64);
+        if (!PrivateCloudDrive::isEnabled()
+            || (Utility::registryGetKeyValue(HKEY_CURRENT_USER, clsidPathWow64 + QStringLiteral("\\DefaultIcon"), QString())
+                    .toString()
+                    .compare(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), Qt::CaseInsensitive)
+                == 0)) {
+            Utility::registryDeleteKeyTree(HKEY_CURRENT_USER, clsidPathWow64);
+        }
         Utility::registryDeleteKeyTree(HKEY_CURRENT_USER, namespacePath);
         Utility::registryDeleteKeyValue(HKEY_CURRENT_USER, QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel"), clsidStr);
 #endif
     }
+#ifdef Q_OS_WIN
+    if (PrivateCloudDrive::isEnabled() && !entriesToRemove.isEmpty()) {
+        PIDLIST_ABSOLUTE desktop = nullptr;
+        if (SUCCEEDED(SHGetSpecialFolderLocation(nullptr, CSIDL_DESKTOP, &desktop))) {
+            SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, desktop, nullptr);
+            CoTaskMemFree(desktop);
+        }
+    }
+#endif
 }
 
 } // namespace OCC

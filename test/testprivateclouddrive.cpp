@@ -29,6 +29,8 @@ public:
     QString target = QStringLiteral("\\??\\C:\\privateCloud\\Files\\account");
     QStringList targets;
     QVariant currentLabel;
+    QVariant currentIcon;
+    QVariant legacyLabel;
     QVariantMap state;
     QString pathError;
     QString queryError;
@@ -36,6 +38,7 @@ public:
     QString removeError;
     QString emptyError;
     QString labelError;
+    QString iconError;
     QString saveStateError;
     bool fixed = true;
     bool race = false;
@@ -47,6 +50,7 @@ public:
     int added = 0;
     int removed = 0;
     int labelWrites = 0;
+    int iconWrites = 0;
     bool requiredExistingPath = false;
 
     QString validatePath(const QString &, bool mustExist, QString *result) override
@@ -106,6 +110,26 @@ public:
             return labelError;
         }
         currentLabel = value;
+        return {};
+    }
+    QString restoreLegacyLabel(const QVariant &value) override
+    {
+        if (legacyLabel == QStringLiteral("privateCloud")) {
+            legacyLabel = value;
+        }
+        return {};
+    }
+    QVariant icon() override
+    {
+        return currentIcon;
+    }
+    QString setIcon(const QVariant &value) override
+    {
+        ++iconWrites;
+        if (!iconError.isEmpty()) {
+            return iconError;
+        }
+        currentIcon = value;
         return {};
     }
     QVariantMap savedState() override
@@ -569,11 +593,39 @@ private Q_SLOTS:
         QCOMPARE(folder.syncJournal().keyValueStoreGetInt(QStringLiteral("last_sync"), -1), previousSync);
     }
 
+    void testAvailableDriveSelection()
+    {
+        using PrivateCloudDrive::Detail::chooseLetter;
+        QMap<QChar, PrivateCloudDrive::Detail::DriveSlot> letters;
+        for (auto letter = 'I'; letter <= 'Z'; ++letter) {
+            letters.insert(QLatin1Char(letter), {});
+        }
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'J'));
+        letters[u'J'].targets = {u"\\Device\\HarddiskVolume3"_s};
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'K'));
+        letters[u'K'].reserved = true; // Disconnected, persistent network mapping.
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'L'));
+        const auto target = u"\\??\\D:\\Cloud\\Files"_s;
+        letters[u'P'].targets = {target};
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'L')); // Manual alias, no ownership record.
+        letters[u'P'].savedTarget = target.toUpper();
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'P')); // Relaunch with existing privateCloud drive.
+        letters[u'P'].targets.append(u"\\Device\\OtherDrive"_s);
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'L'));
+        for (auto letter = 'L'; letter < 'Z'; ++letter) {
+            letters[QLatin1Char(letter)].reserved = true;
+        }
+        QCOMPARE(chooseLetter(u'J', letters), QChar(u'Z'));
+        letters[u'Z'].reserved = true;
+        QVERIFY(chooseLetter(u'J', letters).isNull()); // Never wrap into system drives.
+    }
+
     void testOccupiedDrive_data()
     {
         QTest::addColumn<QStringList>("targets");
         QTest::newRow("physical-drive") << QStringList{QStringLiteral("\\Device\\HarddiskVolume1")};
         QTest::newRow("another-alias") << QStringList{QStringLiteral("\\??\\C:\\OtherFolder")};
+        QTest::newRow("manual-alias-to-same-folder") << QStringList{FakeDriveBackend().target};
         QTest::newRow("stacked-own-alias") << QStringList{FakeDriveBackend().target, QStringLiteral("\\Device\\HarddiskVolume1")};
     }
 
@@ -589,6 +641,7 @@ private Q_SLOTS:
         QCOMPARE(backend.added, 0);
         QCOMPARE(backend.removed, 0);
         QCOMPARE(backend.labelWrites, 0);
+        QCOMPARE(backend.iconWrites, 0);
     }
 
     void testMountIdempotentAndRestoreLabel_data()
@@ -603,16 +656,22 @@ private Q_SLOTS:
         QFETCH(QVariant, previousLabel);
         FakeDriveBackend backend;
         backend.currentLabel = previousLabel;
+        const auto previousIcon = previousLabel.isValid() ? QVariant(u"C:\\Icons\\Custom.ico,0"_s) : QVariant();
+        backend.currentIcon = previousIcon;
         QVERIFY(PrivateCloudDrive::Detail::checkAvailability({}, backend).isEmpty());
         QCOMPARE(backend.added, 0);
         QVERIFY(PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
         QCOMPARE(backend.currentLabel.toString(), QStringLiteral("privateCloud"));
+        const QString resource = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + u",0"_s;
+        QCOMPARE(backend.currentIcon.toString(), resource);
         QVERIFY(PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
+        QCOMPARE(backend.iconWrites, 1);
         QCOMPARE(backend.added, 1);
         QCOMPARE(backend.targets, QStringList{backend.target});
         QVERIFY(PrivateCloudDrive::Detail::unmount({}, backend).isEmpty());
         QVERIFY(backend.targets.isEmpty());
         QCOMPARE(backend.currentLabel, previousLabel);
+        QCOMPARE(backend.currentIcon, previousIcon);
         QVERIFY(backend.state.isEmpty());
         QCOMPARE(backend.removed, 1);
     }
@@ -622,9 +681,43 @@ private Q_SLOTS:
         FakeDriveBackend backend;
         QVERIFY(PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
         backend.currentLabel = QStringLiteral("User label");
+        backend.currentIcon = u"C:\\User icons\\New.ico,0"_s;
         QVERIFY(PrivateCloudDrive::Detail::unmount({}, backend).isEmpty());
         QCOMPARE(backend.currentLabel.toString(), QStringLiteral("User label"));
+        QCOMPARE(backend.currentIcon.toString(), u"C:\\User icons\\New.ico,0"_s);
         QVERIFY(backend.state.isEmpty());
+    }
+
+    void testUpgradeRetainsOriginalAppearance()
+    {
+        FakeDriveBackend backend;
+        backend.state = {{u"path"_s, u"C:/privateCloud/Files/account"_s}, {u"target"_s, backend.target}, {u"previousLabel"_s, u"Legacy label"_s}};
+        backend.targets = {backend.target};
+        backend.legacyLabel = u"privateCloud"_s;
+        backend.currentIcon = u"D:\\Other.ico,0"_s;
+        backend.currentLabel = u"Prior custom label"_s;
+        QVERIFY(PrivateCloudDrive::Detail::mount(u"C:/privateCloud/Files/account"_s, backend).isEmpty());
+        QCOMPARE(backend.added, 0);
+        QCOMPARE(backend.legacyLabel.toString(), u"Legacy label"_s);
+        QCOMPARE(backend.iconWrites, 1);
+        QVERIFY(PrivateCloudDrive::Detail::unmount(u"C:/privateCloud/Files/account"_s, backend).isEmpty());
+        QCOMPARE(backend.currentIcon.toString(), u"D:\\Other.ico,0"_s);
+        QCOMPARE(backend.currentLabel.toString(), u"Prior custom label"_s);
+    }
+
+    void testAppearanceFailureRollsBackNewDrive()
+    {
+        FakeDriveBackend backend;
+        backend.iconError = u"Cannot write icon"_s;
+        backend.currentLabel = u"Old label"_s;
+        QCOMPARE(PrivateCloudDrive::Detail::mount({}, backend), backend.iconError);
+        QCOMPARE(backend.currentLabel.toString(), u"Old label"_s);
+        QVERIFY(backend.targets.isEmpty());
+        QVERIFY(backend.state.isEmpty());
+        backend.saveStateError = u"Cannot save appearance"_s;
+        QCOMPARE(PrivateCloudDrive::Detail::mount({}, backend), backend.saveStateError);
+        QVERIFY(backend.targets.isEmpty());
+        QCOMPARE(backend.removed, 2);
     }
 
     void testRaceRemovesOnlyOwnMapping()
@@ -788,6 +881,7 @@ private Q_SLOTS:
         QVERIFY(!PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
         QVERIFY(backend.targets.isEmpty());
         QCOMPARE(backend.labelWrites, 0);
+        QCOMPARE(backend.iconWrites, 0);
     }
 
     void testValidationAndQueryFailuresDoNotWrite()
@@ -839,6 +933,7 @@ private Q_SLOTS:
             PrivateCloudDrive::unmount(directory.path());
         });
         QCOMPARE(GetDriveTypeW(L"X:\\"), UINT(DRIVE_FIXED));
+        QCOMPARE(GetDriveTypeW(L"X:\\"), UINT(3));
         QFile alias(QStringLiteral("X:/mapping-test.txt"));
         QVERIFY(alias.open(QIODevice::ReadOnly));
         QCOMPARE(alias.readAll(), QByteArrayLiteral("privateCloud"));

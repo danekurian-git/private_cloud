@@ -58,6 +58,7 @@ class AccountWizardController : public QObject
     Q_PROPERTY(QStringList overrideServerNames READ overrideServerNames NOTIFY overrideServerSelectionChanged)
     Q_PROPERTY(int overrideServerIndex READ overrideServerIndex WRITE setOverrideServerIndex NOTIFY overrideServerSelectionChanged)
     Q_PROPERTY(bool privateCloudMode READ privateCloudMode CONSTANT)
+    Q_PROPERTY(QString privateCloudDrive READ privateCloudDrive NOTIFY localSyncFolderChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool authPolling READ authPolling NOTIFY authPollingChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorTextChanged)
@@ -145,6 +146,7 @@ public:
     void setOverrideServerIndex(int index);
     [[nodiscard]] bool setServerUrlForLoginFlow(const QUrl &serverUrl);
     [[nodiscard]] bool privateCloudMode() const;
+    [[nodiscard]] QString privateCloudDrive() const;
     [[nodiscard]] bool busy() const;
     [[nodiscard]] bool authPolling() const;
     [[nodiscard]] QString errorText() const;

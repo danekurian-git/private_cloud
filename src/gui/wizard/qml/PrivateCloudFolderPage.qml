@@ -41,7 +41,8 @@ Item {
             }
 
             EnforcedPlainTextLabel {
-                text: qsTr("Only files available to your account appear in J:. File contents download when opened.")
+                //: %1 is the available Windows drive letter, including the colon.
+                text: qsTr("Only files available to your account appear on drive %1. File contents download when opened.").arg(root.controller.privateCloudDrive)
                 color: Style.wizardSecondaryText
                 font.pixelSize: Style.wizardBodyFontPixelSize
                 Layout.fillWidth: true

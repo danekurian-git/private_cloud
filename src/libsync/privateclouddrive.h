@@ -6,6 +6,7 @@
 #pragma once
 
 #include "owncloudlib.h"
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -16,6 +17,8 @@ namespace OCC::PrivateCloudDrive
 {
 
 OWNCLOUDSYNC_EXPORT bool isEnabled();
+// Select the first available drive letter, retaining a live alias we already own.
+OWNCLOUDSYNC_EXPORT QString selectDrive();
 OWNCLOUDSYNC_EXPORT QString driveRoot();
 // New setup only. Existing installations retain their adopted or account-specific path.
 OWNCLOUDSYNC_EXPORT QString defaultSetupPath();
@@ -33,6 +36,14 @@ OWNCLOUDSYNC_EXPORT void unmount(const QString &path);
 
 namespace Detail
 {
+struct DriveSlot {
+    QStringList targets;
+    QString savedTarget;
+    bool reserved = false;
+};
+
+OWNCLOUDSYNC_EXPORT QChar chooseLetter(QChar first, const QMap<QChar, DriveSlot> &slotsByLetter);
+
 // Isolates Windows device and registry operations for deterministic lifecycle tests.
 class Backend
 {
@@ -46,6 +57,9 @@ public:
     virtual bool isFixedDrive() = 0;
     virtual QVariant label() = 0;
     virtual QString setLabel(const QVariant &value) = 0;
+    virtual QString restoreLegacyLabel(const QVariant &value) = 0;
+    virtual QVariant icon() = 0;
+    virtual QString setIcon(const QVariant &value) = 0;
     virtual QVariantMap savedState() = 0;
     virtual QString saveState(const QVariantMap &state) = 0;
 };

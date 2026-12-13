@@ -90,6 +90,9 @@ private Q_SLOTS:
             ConfigFile::setConfDir(previousConfig);
         });
         QVERIFY(ConfigFile::setConfDir(config.path()));
+        if (PrivateCloudDrive::isEnabled()) {
+            ConfigFile().setShowInExplorerNavigationPane(true);
+        }
         _fm = FolderMan::instance();
         const auto account = Account::create();
         account->setUrl(Account::enforcedServerUrl().isEmpty() ? QUrl(u"https://cloud.example"_s) : Account::enforcedServerUrl());
@@ -99,6 +102,9 @@ private Q_SLOTS:
         definition.localPath = FolderDefinition::prepareLocalPath(local.path());
         definition.targetPath = u"/"_s;
         definition.alias = u"adopt-existing"_s;
+        if (PrivateCloudDrive::isEnabled()) {
+            definition.navigationPaneClsid = QUuid::createUuid();
+        }
         definition.journalPath = u".sync_123456789abc.db"_s;
         definition.paused = true;
         definition.ignoreHiddenFiles = false;
@@ -126,6 +132,15 @@ private Q_SLOTS:
 
         const auto folder = _fm->addFolder(state.data(), definition, true);
         QVERIFY(folder);
+#ifdef Q_OS_WIN
+        if (PrivateCloudDrive::isEnabled()) {
+            auto &pane = _fm->navigationPaneHelper();
+            QVERIFY(!pane.showInExplorerNavigationPane());
+            pane.setShowInExplorerNavigationPane(true);
+            QVERIFY(!pane.showInExplorerNavigationPane());
+            QVERIFY(folder->navigationPaneClsid().isNull());
+        }
+#endif
         QCOMPARE(folder->journalDb()->databaseFilePath(), definition.absoluteJournalPath());
         SyncJournalFileRecord loaded;
         QVERIFY(folder->journalDb()->getFileRecord(record._path, &loaded));
@@ -209,6 +224,18 @@ private Q_SLOTS:
     }
 
 #ifdef Q_OS_WIN
+    void testOnlyPrivateCloudSidebarEntriesAreRemoved()
+    {
+        const auto installed = u"C:/Program Files/privateCloud/privateCloud.exe"_s;
+        const auto ownIcon = u"C:\\Program Files\\privateCloud\\PRIVATECLOUD.EXE"_s;
+        QVERIFY(NavigationPaneHelper::isPrivateCloudEntry(u"NextcloudDev"_s, ownIcon, installed));
+        QVERIFY(NavigationPaneHelper::isPrivateCloudEntry(u"Nextcloud"_s, ownIcon, installed));
+        QVERIFY(!NavigationPaneHelper::isPrivateCloudEntry(u"NextcloudDev"_s, u"C:/Nextcloud/NextcloudDev.exe"_s, installed));
+        QVERIFY(!NavigationPaneHelper::isPrivateCloudEntry(u"Nextcloud"_s, u"D:/Other/privateCloud.exe"_s, installed));
+        QVERIFY(!NavigationPaneHelper::isPrivateCloudEntry(u"Other"_s, ownIcon, installed));
+        QVERIFY(!NavigationPaneHelper::isPrivateCloudEntry(u"Nextcloud"_s, u"C:/Nextcloud/Nextcloud.exe"_s, u"C:/Nextcloud/Nextcloud.exe"_s));
+    }
+
     void testNewFolderUsesCreateDirectoryPermissionWithoutCreatingIt()
     {
         const auto defaultPath = PrivateCloudDrive::defaultSetupPath();

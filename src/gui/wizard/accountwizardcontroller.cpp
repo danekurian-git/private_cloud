@@ -324,6 +324,11 @@ bool AccountWizardController::privateCloudMode() const
     return _privateCloudMode;
 }
 
+QString AccountWizardController::privateCloudDrive() const
+{
+    return PrivateCloudDrive::driveRoot().left(2);
+}
+
 bool AccountWizardController::busy() const
 {
     return _busy;

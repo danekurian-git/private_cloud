@@ -25,6 +25,8 @@ public:
 
     void scheduleUpdateCloudStorageRegistry();
 
+    [[nodiscard]] static bool isPrivateCloudEntry(const QString &appName, const QString &icon, const QString &executable);
+
 private:
     void updateCloudStorageRegistry();
 

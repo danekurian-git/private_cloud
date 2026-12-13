@@ -15,6 +15,7 @@
 #include "gui/systray.h"
 #include "lockwatcher.h"
 #include "logger.h"
+#include "privateclouddrive.h"
 #include "settings/migration.h"
 #include "socketapi/socketapi.h"
 #include "syncresult.h"
@@ -727,7 +728,9 @@ void FolderMan::setupLegacyFolder(const QString &fileNamePath, AccountState *acc
                 Q_EMIT folderSyncStateChange(folder);
 
 #ifdef Q_OS_WIN
-                Utility::migrateFavLink(folder->cleanPath());
+                if (!PrivateCloudDrive::isEnabled()) {
+                    Utility::migrateFavLink(folder->cleanPath());
+                }
 #endif
             }
             settings.endGroup(); // folder alias
@@ -1507,6 +1510,11 @@ Folder *FolderMan::addFolderInternal(FolderDefinition folderDefinition, AccountS
         folderDefinition.alias = QString::number(alias.toInt() + (++count));
     }
 
+    if (PrivateCloudDrive::isEnabled()) {
+        // Discard the old sidebar association before the folder registers its
+        // Windows sync root. On-demand file registration is independent.
+        folderDefinition.navigationPaneClsid = QUuid{};
+    }
     auto folder = new Folder(folderDefinition, accountState, std::move(vfs), this);
 
 #ifdef Q_OS_WIN
