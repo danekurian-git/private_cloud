@@ -88,6 +88,10 @@ set(client_SRCS
     privatecloudstatus.cpp
     privatecloudissuesdialog.h
     privatecloudissuesdialog.cpp
+    privatecloudhistory.h
+    privatecloudhistory.cpp
+    privatecloudhistorydialog.h
+    privatecloudhistorydialog.cpp
     privatecloudwindow.h
     privatecloudwindow.cpp
     privatecloudconnectrelay.h
@@ -852,7 +856,7 @@ if (APPLE)
 endif()
 
 if (WIN32)
-    target_link_libraries(nextcloudCore PRIVATE xaudio2 ws2_32)
+    target_link_libraries(nextcloudCore PRIVATE xaudio2 ws2_32 crypt32)
     target_compile_definitions(nextcloudCore PRIVATE NEXTCLOUD_HAS_NATIVE_SOUND_BACKEND)
 endif()
 

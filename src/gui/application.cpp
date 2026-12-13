@@ -24,11 +24,14 @@
 #include "privateclouddirectconnection.h"
 #include "privateclouddrive.h"
 #include "privateclouddrivecontroller.h"
+#include "privatecloudhistory.h"
+#include "privatecloudhistorydialog.h"
 #include "privatecloudissuesdialog.h"
 #include "privatecloudstatus.h"
 #include "privatecloudwindow.h"
 #include "pushnotifications.h"
 #include "socketapi/socketapi.h"
+#include "systray.h"
 #include "theme.h"
 #include "tray/usermodel.h"
 #include "urischemehandler.h"
@@ -60,6 +63,7 @@
 
 #include <QAbstractButton>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileOpenEvent>
 #include <QGuiApplication>
 #include <QHttp2Configuration>
@@ -68,6 +72,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QStandardPaths>
 #include <QTranslator>
 #include <QVersionNumber>
 #include <QtConcurrentRun>
@@ -450,6 +455,10 @@ Application::Application(int &argc, char **argv)
     // Establish the required transport policy before restoring accounts: even
     // their first metadata/authentication request must use the vetted relay.
     if (PrivateCloudDrive::isEnabled()) {
+        const auto selectionError = PrivateCloudDrive::selectDrive();
+        if (!selectionError.isEmpty()) {
+            qCWarning(lcApplication) << selectionError;
+        }
         _privateCloudDirectConnection = new PrivateCloudDirectConnection(this);
         connect(
             _privateCloudDirectConnection,
@@ -826,6 +835,7 @@ void Application::setupPrivateCloudWindow()
 {
     _privateCloudWindow = new PrivateCloudWindow;
     _privateCloudDriveController = new PrivateCloudDriveController(this);
+    setupPrivateCloudHistory();
     connect(_privateCloudDriveController, &PrivateCloudDriveController::changed, this, [this] {
         _privateCloudDrivePath = _privateCloudDriveController->readyPath();
         if (!_privateCloudDrivePath.isEmpty()) {
@@ -898,6 +908,135 @@ void Application::setupPrivateCloudWindow()
     });
     _privateCloudRecoveryTimer.start();
     updatePrivateCloudStatus();
+}
+
+void Application::showPrivateCloudHistory()
+{
+    if (!_privateCloudHistory || !_privateCloudWindow) {
+        return;
+    }
+    showMainDialog();
+    if (!_privateCloudHistoryDialog) {
+        _privateCloudHistoryDialog = new PrivateCloudHistoryDialog(_privateCloudHistory, _privateCloudWindow);
+    }
+    _privateCloudHistoryDialog->showLatest();
+}
+
+bool Application::historyAccepts(const QString &alias) const
+{
+    if (!_historyAccount || _historyAccount->isSignedOut() || !_folderManager) {
+        return false;
+    }
+    const auto folder = _folderManager->folder(alias);
+    return folder && folder->accountState() == _historyAccount.data();
+}
+
+void Application::setupPrivateCloudHistory()
+{
+    using Kind = PrivateCloudHistory::Kind;
+    _privateCloudHistory = new PrivateCloudHistory(this);
+    auto *tray = Systray::instance();
+    connect(tray, &Systray::openHistory, this, &Application::showPrivateCloudHistory);
+    connect(tray, &QSystemTrayIcon::messageClicked, this, &Application::showPrivateCloudHistory);
+    connect(_privateCloudWindow.data(), &PrivateCloudWindow::historyRequested, this, &Application::showPrivateCloudHistory);
+    connect(tray, &Systray::localMessage, this, [this](const QString &title, const QString &message, bool error) {
+        if (_historyAccount && !_historyAccount->isSignedOut()) {
+            _privateCloudHistory->add(error ? Kind::Error : Kind::Notification, title, message);
+        }
+    });
+    auto *progress = ProgressDispatcher::instance();
+    connect(progress, &ProgressDispatcher::syncError, this, [this](const QString &alias, const QString &message, ErrorCategory category) {
+        if (historyAccepts(alias)) {
+            _privateCloudHistory->add(Kind::Error, PrivateCloudHistory::categoryText(category), message);
+        }
+    });
+    connect(progress,
+            &ProgressDispatcher::addErrorToGui,
+            this,
+            [this](const QString &alias, SyncFileItem::Status status, const QString &message, const QString &subject, ErrorCategory category) {
+                if (status != SyncFileItem::FileIgnored && historyAccepts(alias)) {
+                    _privateCloudHistory->add(Kind::Error, subject.isEmpty() ? PrivateCloudHistory::categoryText(category) : subject, message);
+                }
+            });
+    connect(progress, &ProgressDispatcher::itemCompleted, this, [this](const QString &alias, const SyncFileItemPtr &item, ErrorCategory category) {
+        if (item && item->_status != SyncFileItem::Success && item->_status != SyncFileItem::NoStatus
+            && (item->_status != SyncFileItem::FileIgnored || item->_isUploadForbiddenItemKept) && historyAccepts(alias)) {
+            _privateCloudHistory->addFileError(*item, category);
+        }
+    });
+    connect(_privateCloudDriveController, &PrivateCloudDriveController::changed, this, [this] {
+        const auto error = _privateCloudDriveController->error();
+        if (_historyAccount && !_historyAccount->isSignedOut() && !error.isEmpty()) {
+            _privateCloudHistory->add(Kind::Error, tr("Drive setup failed"), error);
+        }
+    });
+    if (_privateCloudDirectConnection) {
+        connect(_privateCloudDirectConnection, &PrivateCloudDirectConnection::errorChanged, this, [this](const QString &error) {
+            if (!error.isEmpty()) {
+                _privateCloudHistory->add(Kind::Error, tr("Connection helper"), error);
+            }
+        });
+    }
+    connect(this, &QCoreApplication::aboutToQuit, _privateCloudHistory, &PrivateCloudHistory::flush);
+}
+
+void Application::bindPrivateCloudHistory(AccountState *state)
+{
+    if (!_privateCloudHistory || !state || !state->account()) {
+        return;
+    }
+    const auto accounts = AccountManager::instance()->accounts();
+    if (accounts.isEmpty() || accounts.constFirst().data() != state) {
+        return;
+    }
+    using Kind = PrivateCloudHistory::Kind;
+    _historyAccount = state;
+    const QPointer<AccountState> source(state);
+    const auto active = [this, source] {
+        return source && _historyAccount == source && !source->isSignedOut();
+    };
+    const auto onState = [this, source] {
+        if (!source || _historyAccount != source) {
+            return;
+        }
+        if (source->isSignedOut()) {
+            _privateCloudHistory->forgetAccount();
+            return;
+        }
+        const auto account = source->account();
+        const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (!directory.isEmpty() && !account->davUser().isEmpty()) {
+            const QByteArray identity = account->uuid().toRfc4122() + account->url().toEncoded() + '\n' + account->davUser().toUtf8();
+            _privateCloudHistory->openAccount(QDir(directory).filePath(QStringLiteral("privateCloudHistory")), identity);
+        }
+        const auto errors = source->connectionErrors();
+        if (!errors.isEmpty() && !source->isConnected()) {
+            _privateCloudHistory->add(Kind::Error, AccountState::stateString(source->state()), errors.join(QLatin1Char('\n')));
+        }
+    };
+    connect(state, &AccountState::stateChanged, this, onState);
+    connect(state,
+            &AccountState::privateCloudNotification,
+            this,
+            [this, active](const QString &title, const QString &details, qint64 id, const QDateTime &time) {
+                if (active()) {
+                    _privateCloudHistory->add(Kind::Notification, title, details, id, time);
+                }
+            });
+    connect(state, &AccountState::privateCloudDownloadFailed, this, [this, active](const QString &file, const QString &message) {
+        if (active()) {
+            _privateCloudHistory->add(Kind::Error, tr("Could not open a cloud file"), file + QLatin1Char('\n') + message);
+        }
+    });
+    connect(state->account().data(),
+            &Account::requestFailed,
+            this,
+            [this, active](const QByteArray &job, const QByteArray &method, int status, int error, const QByteArray &id) {
+                if (active()) {
+                    _privateCloudHistory->addNetworkError(job, method, status, error, id);
+                }
+            });
+    onState();
 }
 
 void Application::openPrivateCloudDrive()
@@ -1303,6 +1442,10 @@ AccountManager::AccountsRestoreResult Application::restoreLegacyAccount()
 void Application::slotAccountStateRemoved(AccountState *accountState)
 {
     schedulePrivateCloudStatusUpdate();
+    if (_historyAccount == accountState && _privateCloudHistory) {
+        _historyAccount.clear();
+        _privateCloudHistory->forgetAccount();
+    }
     if (PrivateCloudDrive::isEnabled()) {
         releasePrivateCloudDrive();
     }
@@ -1333,6 +1476,7 @@ void Application::slotAccountStateRemoved(AccountState *accountState)
 void Application::slotAccountStateAdded(AccountState *accountState)
 {
     if (PrivateCloudDrive::isEnabled()) {
+        bindPrivateCloudHistory(accountState);
         connect(accountState, &AccountState::stateChanged, this, [this, accountState] {
             if (accountState->isSignedOut()) {
                 releasePrivateCloudDrive();

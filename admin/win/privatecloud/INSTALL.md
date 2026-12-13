@@ -8,9 +8,22 @@ under `C:\Program Files\privateCloud` and installs its connection helper service
 
 Sign in with your account for `https://cloud.monocloud.online`. Choose your local
 sync folder; the default is `C:\PPCsyncConfig`. The folder picker supports suitable
-internal NTFS drives. USB drives are not supported. The app presents your files
-through **privateCloud (J:)** and downloads file contents when opened. J: must be
-available. Only files accessible to your server account can be synchronized.
+internal NTFS drives. USB drives are not supported. Look for **privateCloud**
+with the white cloud icon under **This PC** in File Explorer. The app uses
+**J:** when available, then tries **K:** through **Z:** in order. It leaves
+existing drives alone. Files download when opened. Only files accessible to
+your server account can be synchronized.
+
+Open **Notifications and errors** from the privateCloud window or by
+right-clicking the tray icon. Clicking a Windows notification also opens
+the history when Windows forwards the click. Search titles and details,
+filter by type or select an entry to copy its details. File paths and
+messages may be sensitive. Review copied text before sharing it.
+
+The latest 200 events are stored locally under your Windows profile.
+Windows protects the saved history for your account. Signing out, removing
+the account or choosing **Clear history** clears the local list. This
+leaves server notifications and your files unchanged.
 
 To reuse an existing Nextcloud folder, quit the other sync client, sign in to the
 same server account, and select that folder. Keep the previous Nextcloud account
@@ -45,7 +58,7 @@ Compare the complete hash with the published checksum. A checksum confirms file
 integrity; it is not a publisher certificate.
 
 Source code and build instructions:
-https://github.com/danekurian-git/judencloud-desktop
+https://github.com/danekurian-git/private_cloud
 
 This application is based on the Nextcloud desktop client. Original copyright and
 license notices remain applicable and are included with the runtime. The server's

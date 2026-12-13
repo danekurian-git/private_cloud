@@ -231,6 +231,14 @@ void AbstractNetworkJob::slotFinished()
                 qCWarning(lcNetworkJob) << _reply->rawHeader("Proxy-Authenticate");
             }
         }
+        // Record only the final failure after retries. Never pass URLs, cookies or bodies to history.
+        if (!_ignoreCredentialFailure || _reply->error() != QNetworkReply::AuthenticationRequiredError) {
+            Q_EMIT _account->requestFailed(metaObject()->className(),
+                                           verb,
+                                           _reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+                                           static_cast<int>(_reply->error()),
+                                           requestId());
+        }
         Q_EMIT networkError(_reply);
     }
 

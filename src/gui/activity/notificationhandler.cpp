@@ -13,6 +13,7 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 
 using namespace Qt::StringLiterals;
 
@@ -21,7 +22,6 @@ namespace OCC {
 Q_LOGGING_CATEGORY(lcServerNotification, "nextcloud.gui.servernotification", QtInfoMsg)
 
 const QString notificationsPath = QLatin1String("ocs/v2.php/apps/notifications/api/v2/notifications");
-const char propertyAccountStateC[] = "oc_account_state";
 const int successStatusCode = 200;
 const int notModifiedStatusCode = 304;
 
@@ -29,6 +29,14 @@ ServerNotificationHandler::ServerNotificationHandler(AccountState *accountState,
     : QObject(parent)
     , _accountState(accountState)
 {
+    if (accountState) {
+        connect(accountState, &AccountState::stateChanged, this, [this](AccountState::State state) {
+            // A response for the previous session must stay invalid even after an immediate sign-in.
+            if (state == AccountState::SignedOut) {
+                _accountState.clear();
+            }
+        });
+    }
 }
 
 bool ServerNotificationHandler::startFetchNotifications()
@@ -54,8 +62,10 @@ bool ServerNotificationHandler::startFetchNotifications()
         this, &ServerNotificationHandler::slotNotificationsReceived);
     QObject::connect(_notificationJob.data(), &JsonApiJob::etagResponseHeaderReceived,
         this, &ServerNotificationHandler::slotEtagResponseHeaderReceived);
-    _notificationJob->setProperty(propertyAccountStateC, QVariant::fromValue<AccountState *>(_accountState));
-    _notificationJob->addRawHeader("If-None-Match", _accountState->notificationsEtagResponseHeader());
+    const auto etag = _accountState->notificationsEtagResponseHeader();
+    if (!etag.isEmpty()) {
+        _notificationJob->addRawHeader("If-None-Match", etag);
+    }
     _notificationJob->start();
     return true;
 }
@@ -63,49 +73,53 @@ bool ServerNotificationHandler::startFetchNotifications()
 void ServerNotificationHandler::slotEtagResponseHeaderReceived(const QByteArray &value, int statusCode)
 {
     if (statusCode == successStatusCode) {
-        qCInfo(lcServerNotification) << "New Notification ETag Response Header received " << value;
-        auto *account = qvariant_cast<AccountState *>(sender()->property(propertyAccountStateC));
-        account->setNotificationsEtagResponseHeader(value);
+        // JsonApiJob sends the header before the body has been validated.
+        _responseEtag = value;
     }
 }
 
 void ServerNotificationHandler::slotNotificationsReceived(const QJsonDocument &json, int statusCode)
 {
+    const QPointer<ServerNotificationHandler> self(this);
+    const auto finish = qScopeGuard([self] {
+        if (self) {
+            self->deleteLater();
+            Q_EMIT self->jobFinished();
+        }
+    });
+    if (!_accountState || !_accountState->isConnected() || !_accountState->account()) {
+        return;
+    }
     if (statusCode != successStatusCode && statusCode != notModifiedStatusCode) {
         qCWarning(lcServerNotification) << "Notifications failed with status code " << statusCode;
-        deleteLater();
-        Q_EMIT jobFinished();
         return;
     }
 
     if (statusCode == notModifiedStatusCode) {
-        qCInfo(lcServerNotification) << "Status code " << statusCode << " Not Modified - No new notifications.";
-        deleteLater();
-        Q_EMIT jobFinished();
         return;
     }
 
-    // In theory the server should five us a 304 Not Modified if there are no new notifications.
-    // But in practice, the server doesn't always do that. So we need to compare the ETag headers.
-    const auto postFetchEtagHeader = _accountState->notificationsEtagResponseHeader();
-    if (!_preFetchEtagHeader.isEmpty() || _preFetchEtagHeader == postFetchEtagHeader) {
-        qCInfo(lcServerNotification) << "Notifications ETag header is the same as before, no new notifications.";
-        deleteLater();
-        Q_EMIT jobFinished();
+    // Some servers return 200 even for unchanged notifications. Only an explicit
+    // matching ETag establishes that the previous response can be reused.
+    if (!_responseEtag.isEmpty() && _responseEtag == _accountState->notificationsEtagResponseHeader()) {
         return;
     }
-    _preFetchEtagHeader = postFetchEtagHeader;
-
-    const auto notifies = json.object().value("ocs"_L1).toObject().value("data"_L1).toArray();
-
-    auto accountState = qvariant_cast<AccountState *>(sender()->property(propertyAccountStateC));
+    const auto data = json.object().value("ocs"_L1).toObject().value("data"_L1);
+    if (!data.isArray()) {
+        qCWarning(lcServerNotification) << "Expected a list of notifications";
+        return;
+    }
+    // Drop a stale validator on a successful response that omits the ETag.
+    _accountState->setNotificationsEtagResponseHeader(_responseEtag);
+    const auto notifies = data.toArray();
+    const auto account = _accountState->account();
 
     ActivityList list;
     ActivityList callList;
 
     for (const auto &element : notifies) {
         const auto json = element.toObject();
-        auto activity = Activity::fromActivityJson(json, accountState->account());
+        auto activity = Activity::fromActivityJson(json, account);
 
         activity._type = Activity::NotificationType;
         activity._id = json.value("notification_id"_L1).toInteger();
@@ -157,10 +171,8 @@ void ServerNotificationHandler::slotNotificationsReceived(const QJsonDocument &j
                     link._primary = false;
                 }
 
-                activity._talkNotificationData.userAvatar = accountState->account()->url().toString()
-                    + QStringLiteral("/index.php/avatar/")
-                    + activity._subjectRichParameters["user"_L1].value<Activity::RichSubjectParameter>().id
-                    + QStringLiteral("/128");
+                activity._talkNotificationData.userAvatar = account->url().toString() + QStringLiteral("/index.php/avatar/")
+                    + activity._subjectRichParameters["user"_L1].value<Activity::RichSubjectParameter>().id + QStringLiteral("/128");
             }
 
             // We want to serve incoming call dialogs to the user for calls that
@@ -183,11 +195,11 @@ void ServerNotificationHandler::slotNotificationsReceived(const QJsonDocument &j
         QUrl url(json.value("link"_L1).toString());
         if (!url.isEmpty()) {
             if (url.host().isEmpty()) {
-                url.setScheme(accountState->account()->url().scheme());
-                url.setHost(accountState->account()->url().host());
+                url.setScheme(account->url().scheme());
+                url.setHost(account->url().host());
             }
             if (url.port() == -1) {
-                url.setPort(accountState->account()->url().port());
+                url.setPort(account->url().port());
             }
         }
         activity._link = url;
@@ -195,9 +207,8 @@ void ServerNotificationHandler::slotNotificationsReceived(const QJsonDocument &j
         list.append(activity);
     }
     Q_EMIT newNotificationList(list);
-    Q_EMIT newIncomingCallsList(callList);
-    Q_EMIT jobFinished();
-
-    deleteLater();
+    if (self && _accountState && _accountState->isConnected()) {
+        Q_EMIT newIncomingCallsList(callList);
+    }
 }
 }

@@ -42,6 +42,7 @@ Q_SIGNALS:
     void openDriveRequested();
     void retryRequested();
     void reviewFilesRequested();
+    void historyRequested();
     void signOutRequested();
     void changeAccountRequested();
     void quitRequested();

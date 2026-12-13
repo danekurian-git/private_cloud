@@ -10,6 +10,7 @@
 
 #include "accountmanager.h"
 #include "owncloudgui.h"
+#include "privateclouddrive.h"
 #include <pushnotifications.h>
 #include "userstatusselectormodel.h"
 #include "syncengine.h"
@@ -401,6 +402,10 @@ User::User(AccountStatePtr &account, const bool &isCurrent, QObject *parent)
     connect(&_expiredActivitiesCheckTimer, &QTimer::timeout, this, &User::slotCheckExpiredActivities);
 
     connect(_account.data(), &AccountState::stateChanged, this, [=, this]() {
+        if (_account->isSignedOut()) {
+            _notifiedNotifications.clear();
+            _account->setNotificationsEtagResponseHeader({});
+        }
         if (isConnected()) {
             slotRefreshImmediately();
         }
@@ -589,6 +594,11 @@ void User::slotBuildNotificationDisplay(const ActivityList &list)
     ActivityList toNotifyList;
 
     _activityModel->removeOutdatedNotifications(list);
+    const bool privateCloud = PrivateCloudDrive::isEnabled();
+    if (privateCloud && (_account->isSignedOut() || !isDesktopNotificationsAllowed() || !ConfigFile().optionalServerNotifications())) {
+        return;
+    }
+    checkNotifiedNotifications();
 
     std::copy_if(list.constBegin(), list.constEnd(), std::back_inserter(toNotifyList), [&](const Activity &activity) -> bool {
         if (!activity._shouldNotify) {
@@ -600,11 +610,28 @@ void User::slotBuildNotificationDisplay(const ActivityList &list)
             qCInfo(lcActivity).nospace() << "Ignoring already notified activity with id=" << activity._id << " objectType=" << activity._objectType;
             return false;
         }
+        if (privateCloud && activity._objectType == QStringLiteral("chat") && !ConfigFile().showChatNotifications()) {
+            return false;
+        }
 
         return true;
     });
 
     if (toNotifyList.isEmpty()) {
+        return;
+    }
+
+    if (privateCloud) {
+        // The server sends newest first. Preserve each body before reducing a
+        // batch to a single Windows toast. Do not record the summary again.
+        for (auto it = toNotifyList.crbegin(); it != toNotifyList.crend(); ++it) {
+            _notifiedNotifications.insert(it->_id);
+            Q_EMIT _account->privateCloudNotification(it->_subject, it->_message, it->_id, it->_dateTime);
+        }
+        _guiLogTimer.start();
+        const auto &first = toNotifyList.constFirst();
+        const auto title = toNotifyList.size() == 1 ? first._subject : tr("%n notification(s)", nullptr, toNotifyList.size());
+        Systray::instance()->QSystemTrayIcon::showMessage(title, tr("Open Notifications and errors in privateCloud to read the details."));
         return;
     }
 
@@ -1075,7 +1102,7 @@ void User::slotRefreshNotifications()
             qCDebug(lcActivity) << "Notification fetch is already running.";
             return;
         }
-        auto *snh = new ServerNotificationHandler(_account.data());
+        auto *snh = new ServerNotificationHandler(_account.data(), this);
         connect(snh, &ServerNotificationHandler::newNotificationList, this, &User::slotBuildNotificationDisplay);
         connect(snh, &ServerNotificationHandler::newIncomingCallsList, this, &User::slotBuildIncomingCallDialogs);
         connect(snh, &ServerNotificationHandler::jobFinished, this, &User::slotNotificationFetchFinished);

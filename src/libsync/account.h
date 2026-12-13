@@ -485,6 +485,7 @@ public Q_SLOTS:
 Q_SIGNALS:
     /// Emitted whenever there's network activity
     void propagatorNetworkActivity();
+    void requestFailed(const QByteArray &job, const QByteArray &method, int status, int networkError, const QByteArray &requestId);
 
     /// Triggered by handleInvalidCredentials()
     void invalidCredentials();

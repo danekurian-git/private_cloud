@@ -126,7 +126,15 @@ PrivateCloudWindow::PrivateCloudWindow(QWidget *parent)
     _detailsToggle->setAutoRaise(true);
     _detailsToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     _detailsToggle->setArrowType(Qt::RightArrow);
-    layout->addWidget(_detailsToggle, 0, Qt::AlignLeft);
+    auto *history = new QToolButton(this);
+    history->setObjectName(QStringLiteral("privateCloudHistory"));
+    history->setText(tr("Notifications and errors"));
+    history->setAutoRaise(true);
+    auto *diagnosticsActions = new QHBoxLayout;
+    diagnosticsActions->addWidget(_detailsToggle);
+    diagnosticsActions->addStretch();
+    diagnosticsActions->addWidget(history);
+    layout->addLayout(diagnosticsActions);
     _detailsPanel = new QWidget(this);
     _detailsPanel->setObjectName(QStringLiteral("privateCloudDetailsPanel"));
     auto *diagnosticsLayout = new QVBoxLayout(_detailsPanel);
@@ -144,6 +152,7 @@ PrivateCloudWindow::PrivateCloudWindow(QWidget *parent)
     diagnosticsLayout->addWidget(_copyDetails, 0, Qt::AlignRight);
     layout->addWidget(_detailsPanel);
 
+    connect(history, &QToolButton::clicked, this, &PrivateCloudWindow::historyRequested);
     connect(_detailsToggle, &QToolButton::toggled, this, [this](bool expanded) {
         _detailsToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
         _detailsPanel->setVisible(expanded && !_diagnosticText.isEmpty());

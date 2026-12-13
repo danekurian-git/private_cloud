@@ -185,6 +185,8 @@ private:
 
 Q_SIGNALS:
     void stateChanged(OCC::AccountState::State state);
+    void privateCloudNotification(const QString &title, const QString &details, qint64 id, const QDateTime &time);
+    void privateCloudDownloadFailed(const QString &fileName, const QString &message);
     void isConnectedChanged();
     void hasFetchedNavigationApps();
     void statusChanged();

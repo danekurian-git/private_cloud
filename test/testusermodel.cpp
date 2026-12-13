@@ -38,7 +38,7 @@ private Q_SLOTS:
         ConfigFile::setConfDir(_configDir.path());
         Systray::instance()->create();
         auto account = Account::create();
-        account->setUrl(QUrl(u"https://cloud.example.com"_s));
+        QVERIFY(account->setUrl(Account::enforcedServerUrl().isEmpty() ? QUrl(u"https://cloud.example.com"_s) : Account::enforcedServerUrl()));
         account->setDavUser(u"alice"_s);
         account->setCapabilities({{u"activity"_s, QVariantMap{}}});
         const auto network = new FakeQNAM({});

@@ -45,6 +45,8 @@ class Folder;
 class ShellExtensionsServer;
 class SslErrorDialog;
 class PrivateCloudWindow;
+class PrivateCloudHistory;
+class PrivateCloudHistoryDialog;
 class PrivateCloudAccountSwitch;
 class PrivateCloudDriveController;
 class PrivateCloudDirectConnection;
@@ -97,6 +99,7 @@ public Q_SLOTS:
     void slotCrash();
     void requestQuit();
     void openPrivateCloudDrive();
+    void showPrivateCloudHistory();
     /**
      * Will download a virtual file, and open the result.
      * The argument is the filename of the virtual file (including the extension)
@@ -138,6 +141,9 @@ private:
     void restorePrivateCloudDrive();
     void releasePrivateCloudDrive();
     void setupPrivateCloudWindow();
+    void setupPrivateCloudHistory();
+    void bindPrivateCloudHistory(AccountState *state);
+    [[nodiscard]] bool historyAccepts(const QString &alias) const;
     void schedulePrivateCloudStatusUpdate();
     void updatePrivateCloudStatus();
     void retryPrivateCloudConnection();
@@ -203,6 +209,9 @@ private:
 
     QPointer<FolderMan> _folderManager;
     QPointer<PrivateCloudWindow> _privateCloudWindow;
+    PrivateCloudHistory *_privateCloudHistory = nullptr;
+    QPointer<PrivateCloudHistoryDialog> _privateCloudHistoryDialog;
+    QPointer<AccountState> _historyAccount;
     PrivateCloudAccountSwitch *_privateCloudAccountSwitch = nullptr;
     PrivateCloudDriveController *_privateCloudDriveController = nullptr;
     PrivateCloudDirectConnection *_privateCloudDirectConnection = nullptr;

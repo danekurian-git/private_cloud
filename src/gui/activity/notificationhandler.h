@@ -37,8 +37,8 @@ private Q_SLOTS:
 
 private:
     QPointer<JsonApiJob> _notificationJob;
-    AccountState *_accountState;
-    QString _preFetchEtagHeader;
+    QPointer<AccountState> _accountState;
+    QByteArray _responseEtag;
 };
 }
 

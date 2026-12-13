@@ -591,6 +591,7 @@ void Systray::setupContextMenu()
     setContextMenu(_contextMenu);
     if (PrivateCloudDrive::isEnabled()) {
         _contextMenu->addAction(tr("Show privateCloud"), this, &Systray::openSettings);
+        _contextMenu->addAction(tr("Notifications and errors"), this, &Systray::openHistory);
         _contextMenu->addAction(tr("Quit"), this, &Systray::shutdown);
         return;
     }
@@ -1189,6 +1190,9 @@ void Systray::setIsOpen(const bool isOpen)
 
 void Systray::showMessage(const QString &title, const QString &message, MessageIcon icon)
 {
+    if (PrivateCloudDrive::isEnabled()) {
+        Q_EMIT localMessage(title, message, icon == Warning || icon == Critical);
+    }
 #ifdef USE_FDO_NOTIFICATIONS
     if (QDBusInterface(NOTIFICATIONS_SERVICE, NOTIFICATIONS_PATH, NOTIFICATIONS_IFACE).isValid()) {
         const QVariantMap hints = {{QStringLiteral("desktop-entry"), LINUX_APPLICATION_ID}};

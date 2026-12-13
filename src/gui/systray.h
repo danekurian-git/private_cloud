@@ -111,6 +111,8 @@ public:
 Q_SIGNALS:
     void openAccountWizard();
     void openSettings();
+    void openHistory();
+    void localMessage(const QString &title, const QString &message, bool error);
     void openSettingsForSandboxReapproval();
     void openHelp();
     void shutdown();

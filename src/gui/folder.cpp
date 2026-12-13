@@ -1770,6 +1770,7 @@ void Folder::slotHydrationFailed(int errorCode, int statusCode, const QString &e
     const auto errorMessageDetails =
         tr("Virtual file download failed with code \"%1\", status \"%2\" and error message \"%3\"").arg(errorCode).arg(statusCode).arg(errorString);
     _syncResult.appendErrorString(errorMessageDetails);
+    Q_EMIT _accountState->privateCloudDownloadFailed(fileName, errorMessageDetails);
 
     const auto errorMessageBox = new VfsDownloadErrorDialog(fileName, errorMessageDetails);
     errorMessageBox->setAttribute(Qt::WA_DeleteOnClose);

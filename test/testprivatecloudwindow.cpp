@@ -108,6 +108,24 @@ private Q_SLOTS:
         QCOMPARE(window.findChild<QPushButton *>(QStringLiteral("privateCloudOpenDrive"))->text(), QStringLiteral("Open privateCloud (J:)"));
     }
 
+    void testHistoryAvailableWithoutCurrentError()
+    {
+        PrivateCloudWindow window;
+        window.setStatus(QStringLiteral("alice"), QStringLiteral("J:/"), PrivateCloudWindow::Status::Ready, {}, true);
+        auto *history = window.findChild<QToolButton *>(QStringLiteral("privateCloudHistory"));
+        QVERIFY(history);
+        QVERIFY(!history->isHidden());
+        QVERIFY(window.findChild<QToolButton *>(QStringLiteral("privateCloudDetailsToggle"))->isHidden());
+        QSignalSpy requested(&window, &PrivateCloudWindow::historyRequested);
+        history->click();
+        QCOMPARE(requested.count(), 1);
+        window.setStatus(QStringLiteral("alice"), QStringLiteral("J:/"), PrivateCloudWindow::Status::Connecting, {}, false);
+        window.setBusy(true);
+        QVERIFY(history->isEnabled());
+        history->click();
+        QCOMPARE(requested.count(), 2);
+    }
+
     void testFullDiagnosticsAreAvailable()
     {
         PrivateCloudWindow window;
