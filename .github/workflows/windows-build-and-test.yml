@@ -24,6 +24,7 @@ on:
       - 'config.h.in'
       - 'resources.qrc'
       - 'craftmaster.ini'
+      - 'admin/win/privatecloud/check-runtime.py'
       - '.github/workflows/windows-build-and-test.yml'
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, closed]
@@ -123,6 +124,13 @@ jobs:
             ${{ github.workspace }}\${{ env.CRAFT_TARGET }}
           key: ${{ runner.os }}-craft-v1-${{ env.CRAFT_TARGET }}-python-${{ env.PYTHON_VERSION }}-${{ steps.craft-revisions.outputs.key }}
 
+      - name: Check Craft runtime imports before compiling
+        shell: pwsh
+        run: |
+          python -m pip install pefile==2024.8.26
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B admin/win/privatecloud/check-runtime.py "$env:CRAFT_TARGET\bin" Qt6Test.dll KF6Archive.dll qt6keychain.dll libp11.dll libsqlite.dll
+
       #- name: Cache Install inkscape
       #  id: cache-install-inkscape
       #  uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -160,6 +168,12 @@ jobs:
           
           craft --src-dir ${{ github.workspace }} nextcloud-client
           
+      - name: Check the desktop and test runtime before running the suite
+        shell: pwsh
+        run: |
+          $bin = "$env:CRAFT_TARGET\build\nextcloud-client\work\build\bin"
+          & "$env:pythonLocation\python.exe" -B admin/win/privatecloud/check-runtime.py $bin RemoteDiscoveryTest.exe SelectiveSyncTest.exe --dependencies "$env:CRAFT_TARGET\bin"
+
       - name: Run tests
         shell: pwsh
         timeout-minutes: 25
@@ -182,7 +196,8 @@ jobs:
                   # to CTest. Collect an explicit file without masking the failure.
                   $failedList = Join-Path $buildFolder 'Testing/Temporary/LastTestsFailed.log'
                   if (Test-Path -LiteralPath $failedList) {
-                      foreach ($failure in Get-Content -LiteralPath $failedList) {
+                      # Bound the extra diagnostic work if a shared dependency fails.
+                      foreach ($failure in Get-Content -LiteralPath $failedList -TotalCount 5) {
                           if ($failure -notmatch '^\d+:([A-Za-z0-9_]+)$') { continue }
                           $testName = $Matches[1]
                           $testExe = Join-Path $binFolder ($testName + '.exe')
