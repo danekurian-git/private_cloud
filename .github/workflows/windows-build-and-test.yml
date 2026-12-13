@@ -179,6 +179,7 @@ jobs:
         timeout-minutes: 25
         env:
           QT_FORCE_STDERR_LOGGING: '1'
+          PRIVATECLOUD_TEST_J_FALLBACK: '1'
         run: |
           function runTests() {
               $buildFolder = "${{ github.workspace }}\${{ env.CRAFT_TARGET }}\build\nextcloud-client\work\build"

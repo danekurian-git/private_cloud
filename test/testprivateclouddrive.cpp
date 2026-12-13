@@ -682,10 +682,45 @@ private Q_SLOTS:
         QVERIFY(PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
         backend.currentLabel = QStringLiteral("User label");
         backend.currentIcon = u"C:\\User icons\\New.ico,0"_s;
+        QVERIFY(PrivateCloudDrive::Detail::mount({}, backend).isEmpty());
+        QCOMPARE(backend.currentLabel.toString(), QStringLiteral("User label"));
+        QCOMPARE(backend.currentIcon.toString(), u"C:\\User icons\\New.ico,0"_s);
         QVERIFY(PrivateCloudDrive::Detail::unmount({}, backend).isEmpty());
         QCOMPARE(backend.currentLabel.toString(), QStringLiteral("User label"));
         QCOMPARE(backend.currentIcon.toString(), u"C:\\User icons\\New.ico,0"_s);
         QVERIFY(backend.state.isEmpty());
+    }
+
+    void testRestoreUnusedLetterAfterLogoff()
+    {
+        using PrivateCloudDrive::Detail::restoreOrphanedAppearance;
+        FakeDriveBackend previous;
+        previous.currentLabel = u"Old label"_s;
+        previous.currentIcon = u"D:\\Old.ico,0"_s;
+        QVERIFY(PrivateCloudDrive::Detail::mount(u"C:/privateCloud/Files/account"_s, previous).isEmpty());
+        // Windows removed K: at logoff. This time J: is free, so K: will not be mounted again.
+        previous.targets.clear();
+        const auto saved = previous.state;
+        PrivateCloudDrive::Detail::DriveSlot slot;
+        slot.reserved = true;
+        QVERIFY(restoreOrphanedAppearance(slot, previous).isEmpty());
+        QCOMPARE(previous.state, saved);
+        slot.reserved = false;
+        previous.targets = {u"\\Device\\NewDisk"_s}; // A device appeared after the scan.
+        QVERIFY(restoreOrphanedAppearance(slot, previous).isEmpty());
+        QCOMPARE(previous.state, saved);
+        QCOMPARE(previous.labelWrites, 1);
+        QCOMPARE(previous.iconWrites, 1);
+        previous.targets.clear();
+        previous.iconError = u"Cannot restore icon"_s;
+        QCOMPARE(restoreOrphanedAppearance(slot, previous), previous.iconError);
+        QCOMPARE(previous.state, saved);
+        previous.iconError.clear();
+        QVERIFY(restoreOrphanedAppearance(slot, previous).isEmpty());
+        QVERIFY(previous.state.isEmpty());
+        QCOMPARE(previous.currentLabel.toString(), u"Old label"_s);
+        QCOMPARE(previous.currentIcon.toString(), u"D:\\Old.ico,0"_s);
+        QCOMPARE(previous.removed, 0);
     }
 
     void testUpgradeRetainsOriginalAppearance()
@@ -906,6 +941,72 @@ private Q_SLOTS:
         QVERIFY(!backend.state.isEmpty());
         QCOMPARE(backend.currentLabel.toString(), QStringLiteral("privateCloud"));
         QCOMPARE(backend.targets, QStringList{backend.target});
+    }
+
+    void testHostedWindowsDriveFallback()
+    {
+#ifdef Q_OS_WIN
+        if (qEnvironmentVariable("PRIVATECLOUD_TEST_J_FALLBACK") != QStringLiteral("1")) {
+            QSKIP("A disposable GitHub-hosted Windows runner is required.");
+        }
+        QCOMPARE(qEnvironmentVariable("GITHUB_ACTIONS"), QStringLiteral("true"));
+        QCOMPARE(qEnvironmentVariable("RUNNER_ENVIRONMENT"), QStringLiteral("github-hosted"));
+        QVERIFY(PrivateCloudDrive::isEnabled());
+        QCOMPARE(PrivateCloudDrive::driveRoot(), QStringLiteral("J:/"));
+        wchar_t existing[32768] = {};
+        for (const auto *device : {L"J:", L"K:"}) {
+            QVERIFY(!QueryDosDeviceW(device, existing, 32768));
+            QCOMPARE(GetLastError(), DWORD(ERROR_FILE_NOT_FOUND));
+        }
+
+        QTemporaryDir busy;
+        QTemporaryDir files;
+        QVERIFY(busy.isValid() && files.isValid());
+        const QString target = QStringLiteral("\\??\\") + QDir::toNativeSeparators(busy.path());
+        const auto native = target.toStdWString();
+        constexpr DWORD flags = DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM;
+        QVERIFY(DefineDosDeviceW(flags, L"J:", native.c_str()));
+        const auto releaseBusyDrive = qScopeGuard([&] {
+            DefineDosDeviceW(flags | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, L"J:", native.c_str());
+        });
+        const auto appearance = [](const QString &property) {
+            const QSettings settings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Classes\\Applications\\Explorer.exe\\Drives\\K\\") + property,
+                                     QSettings::NativeFormat);
+            return settings.value(QStringLiteral("."));
+        };
+        const auto label = QStringLiteral("DefaultLabel");
+        const auto icon = QStringLiteral("DefaultIcon");
+        const auto previousLabel = appearance(label);
+        const auto previousIcon = appearance(icon);
+
+        const auto error = PrivateCloudDrive::mount(files.path());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto cleanup = qScopeGuard([&] {
+            PrivateCloudDrive::unmount(files.path());
+        });
+        QCOMPARE(PrivateCloudDrive::driveRoot(), QStringLiteral("K:/"));
+        QCOMPARE(GetDriveTypeW(L"K:\\"), UINT(3));
+        QVERIFY(PrivateCloudDrive::isMapped(files.path()));
+        QCOMPARE(appearance(label).toString(), QStringLiteral("privateCloud"));
+        const QString expectedIcon = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QStringLiteral(",0");
+        QCOMPARE(appearance(icon).toString(), expectedIcon);
+        QFile marker(QStringLiteral("K:/test.txt"));
+        QVERIFY(marker.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        marker.close();
+        QVERIFY(QFileInfo::exists(files.filePath(QStringLiteral("test.txt"))));
+        QVERIFY(!QFileInfo::exists(busy.filePath(QStringLiteral("test.txt"))));
+
+        const auto unmountError = PrivateCloudDrive::unmountChecked(files.path());
+        QVERIFY2(unmountError.isEmpty(), qPrintable(unmountError));
+        QCOMPARE(appearance(label), previousLabel);
+        QCOMPARE(appearance(icon), previousIcon);
+        QVERIFY(!QueryDosDeviceW(L"K:", existing, 32768));
+        QCOMPARE(GetLastError(), DWORD(ERROR_FILE_NOT_FOUND));
+        QVERIFY(QueryDosDeviceW(L"J:", existing, 32768));
+        QCOMPARE(QString::fromWCharArray(existing), target);
+#else
+        QSKIP("Windows drive mapping is Windows-only.");
+#endif
     }
 
     void testExplicitlyAuthorizedRealXDrive()

@@ -381,7 +381,7 @@ QChar Detail::chooseLetter(QChar first, const QMap<QChar, DriveSlot> &slotsByLet
     return available;
 }
 
-QString selectDrive()
+static QString selectAvailableDrive(bool restoreUnusedLetters)
 {
 #ifdef Q_OS_WIN
     if (isEnabled()) {
@@ -414,10 +414,32 @@ QString selectDrive()
                 .arg(QLatin1Char(firstLetter))
                 .arg(QLatin1Char(lastLetter));
         }
+        if (restoreUnusedLetters) {
+            // A logoff can drop our DOS device but leave per-user Explorer settings.
+            // A different letter can now be free. Only touch previously managed letters.
+            const QSettings mappings(QStringLiteral("HKEY_CURRENT_USER\\Software\\privateCloud\\DriveMappings"), QSettings::NativeFormat);
+            for (const auto &name : mappings.childGroups()) {
+                if (name.size() != 1 || name.front() == selected || !slotsByLetter.contains(name.front())) {
+                    continue;
+                }
+                WindowsBackend previous(name + QStringLiteral(":/"));
+                const auto cleanupError = Detail::restoreOrphanedAppearance(slotsByLetter.value(name.front()), previous);
+                if (!cleanupError.isEmpty()) {
+                    qWarning() << "Could not restore the previous drive appearance:" << name << cleanupError;
+                }
+            }
+        }
         selectedLetter.store(selected.toLatin1());
     }
+#else
+    Q_UNUSED(restoreUnusedLetters)
 #endif
     return {};
+}
+
+QString selectDrive()
+{
+    return selectAvailableDrive(false);
 }
 
 QString defaultSetupPath()
@@ -708,7 +730,10 @@ QString Detail::mount(const QString &path, Backend &backend)
             }
             return error.isEmpty() ? conflictError() : error;
         }
-        error = backend.setLabel(QStringLiteral("privateCloud"));
+        // A reconnect must preserve any label the user chose while mounted.
+        if (!previousResource.isValid()) {
+            error = backend.setLabel(QStringLiteral("privateCloud"));
+        }
         if (error.isEmpty() && applyIcon && backend.icon().toString() != resource) {
             error = backend.mappings(&mappings);
             if (error.isEmpty()) {
@@ -725,6 +750,39 @@ QString Detail::mount(const QString &path, Backend &backend)
         }
     }
     return error;
+}
+
+static QString restoreAppearance(const QVariantMap &state, Detail::Backend &backend)
+{
+    QString error;
+    const auto resource = state.value(QStringLiteral("iconResource"));
+    if (!resource.isValid()) {
+        error = backend.restoreLegacyLabel(state.value(QStringLiteral("previousLabel")));
+    } else if (backend.label().toString() == QStringLiteral("privateCloud")) {
+        error = backend.setLabel(state.value(QStringLiteral("previousLabel")));
+    }
+    if (error.isEmpty() && resource.isValid() && backend.icon() == resource) {
+        error = backend.setIcon(state.value(QStringLiteral("previousIcon")));
+    }
+    return error.isEmpty() ? backend.saveState({}) : error;
+}
+
+QString Detail::restoreOrphanedAppearance(const DriveSlot &slot, Backend &backend)
+{
+    if (slot.reserved || !slot.targets.isEmpty()) {
+        return {};
+    }
+    const auto state = backend.savedState();
+    if (state.value(QStringLiteral("target")).toString().isEmpty() || state.value(QStringLiteral("path")).toString().isEmpty()) {
+        return {};
+    }
+    // Recheck immediately before changing the shell values. Never remove a device here.
+    QStringList mappings;
+    const auto error = backend.mappings(&mappings);
+    if (!error.isEmpty() || !mappings.isEmpty()) {
+        return error;
+    }
+    return restoreAppearance(state, backend);
 }
 
 QString Detail::unmount(const QString &path, Backend &backend)
@@ -762,20 +820,7 @@ QString Detail::unmount(const QString &path, Backend &backend)
             return error.isEmpty() ? conflictError() : error;
         }
     }
-    // Windows also drops per-logon aliases at sign-out. Clean up their saved state.
-    const auto resource = state.value(QStringLiteral("iconResource"));
-    if (!resource.isValid()) {
-        error = backend.restoreLegacyLabel(state.value(QStringLiteral("previousLabel")));
-    } else if (backend.label().toString() == QStringLiteral("privateCloud")) {
-        error = backend.setLabel(state.value(QStringLiteral("previousLabel")));
-    }
-    if (error.isEmpty() && resource.isValid() && backend.icon() == resource) {
-        error = backend.setIcon(state.value(QStringLiteral("previousIcon")));
-    }
-    if (error.isEmpty()) {
-        error = backend.saveState({});
-    }
-    return error;
+    return restoreAppearance(state, backend);
 }
 
 QString checkAvailability(const QString &path)
@@ -803,7 +848,7 @@ QString mount(const QString &path)
         if (!lock.tryLock()) {
             return message("Another privateCloud process is updating the drive. Try again.");
         }
-        const auto error = selectDrive();
+        const auto error = selectAvailableDrive(true);
         if (!error.isEmpty()) {
             return error;
         }

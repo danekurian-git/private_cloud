@@ -68,6 +68,7 @@ OWNCLOUDSYNC_EXPORT QString checkAvailability(const QString &path, Backend &back
 OWNCLOUDSYNC_EXPORT bool isMapped(const QString &path, Backend &backend);
 OWNCLOUDSYNC_EXPORT QString mount(const QString &path, Backend &backend);
 OWNCLOUDSYNC_EXPORT QString unmount(const QString &path, Backend &backend);
+OWNCLOUDSYNC_EXPORT QString restoreOrphanedAppearance(const DriveSlot &slot, Backend &backend);
 OWNCLOUDSYNC_EXPORT QString backingPath(const QString &accountIdentity, const QVariantMap &adoptedRoot, Backend &backend, QString *error = nullptr);
 OWNCLOUDSYNC_EXPORT QString
 configureBackingPath(const QString &accountIdentity, const QString &path, Backend &backend, QSettings &settings, bool reuseVerifiedFolder = false);
