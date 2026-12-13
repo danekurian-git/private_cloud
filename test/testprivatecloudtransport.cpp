@@ -327,7 +327,8 @@ private Q_SLOTS:
     void completeAuthenticationKeepsRelayAfterTokenExchange()
     {
         PrivateCloudConnectTestServer server(QFINDTESTDATA("privatecloudtransportcert.pem"), QFINDTESTDATA("privatecloudtransportkey.pem"));
-        server.response = [](const QByteArray &request) {
+        // Materialize the Qt concatenation before the response fields go out of scope.
+        server.response = [](const QByteArray &request) -> QByteArray {
             auto body = QByteArray{};
             auto status = QByteArray("200 OK");
             auto type = QByteArray("application/json");
